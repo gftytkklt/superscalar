@@ -1,17 +1,10 @@
 // ============================================================================
 // tb_sdram_ctrl —— SDRAM AXI 控制器（sdram_top_axi）定向回归 TB
 //
-// 用途：P-D 阶段定位两个隐蔽读写缺陷，并作为其回归测试：
-//   · 突发读背靠背（每 2 chip cycle 一次）——旧 sdram.v 模型"预取+保持"实现会丢偶拍
-//     （表现为 arlen>0 的读每隔一拍返回 0；可缓存 32B refill / 64bit MMIO ld 均受害）。
-//   · 64bit 单拍（FIXED, size=3, len=0）→ axi64to32 拆两拍时若沿用 FIXED，从端两拍落
-//     同一地址（高半字覆盖低半字，sd 后 ld 得 0）。
-//
-// 覆盖：A 突发写+单读 / B 单写+突发读 / C 单写+单读 / D 突发写+突发读 /
-//       E 读-写-读 / F 16 拍长突发 / G 跨 512 列行边界突发。
-//
-// 运行（Verilator）：
-//   cd npc/verif/sdram && ./run.sh
+// Direct 32-bit controller/SDRAM checks. The width converter has a separate TB.
+// Drive at negedge and sample each AXI transfer exactly once at posedge.
+// A-D burst/single combinations, E both reads, F long burst, G column crossing,
+// H rank isolation, I boundary & backpressure. Invoke ./run.sh.
 // ============================================================================
 `timescale 1ns/1ps
 module tb;
@@ -79,54 +72,96 @@ module tb;
   reg [31:0] wdat [0:15];
   reg [31:0] rdat [0:15];
   reg [31:0] rtmp;
-  integer wlen, rlen, wi, ri;
-  reg aw_drive = 0, w_drive = 0, ar_drive = 0;
+  integer ri;
+  integer consecutive = 0;
+  reg prev_read = 0;
+  reg active_read = 0, active_write = 0;
+  reg stall_reads = 0;
+  reg [15:0] lfsr = 16'h035b;
 
-  always @(posedge clock)
-    if (!reset && aw_drive && in_awready) aw_drive <= 0;
-  always @(posedge clock)
-    if (!reset && w_drive && in_wready) begin
-      if (wi == wlen-1) w_drive <= 0;
-      else wi <= wi + 1;
+  always @(posedge clock) begin
+    if (!reset) begin
+      if (in_rvalid && !active_read) $fatal(1, "[TB] unexpected read response");
+      if (in_bvalid && !active_write) $fatal(1, "[TB] unexpected write response");
+      if (prev_read && in_rvalid && in_rready) consecutive <= consecutive + 1;
+      prev_read <= in_rvalid && in_rready;
+      lfsr <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
     end
-  always @(posedge clock)
-    if (!reset && ar_drive && in_arready) ar_drive <= 0;
-
-  always @(*) begin
-    in_awvalid = aw_drive;
-    in_awlen   = wlen[7:0] - 1;
-    in_wvalid  = w_drive;
-    in_wdata   = wdat[wi];
-    in_wlast   = w_drive && (wi == wlen-1);
-    in_wstrb   = 4'hf;
-    in_arvalid = ar_drive;
-    in_arlen   = rlen[7:0] - 1;
-    in_arsize  = 3'd2;
-    in_arburst = 2'b01;
   end
 
-  task automatic do_write(input [31:0] addr, input integer n);
+  // Both ranks share initialization, refresh and precharge-all commands.
+  integer modes = 0, refreshes = 0;
+  always @(posedge sdram_clk) begin
+    if (sdram_cke && !sdram_cs && !sdram_ras &&
+        (!sdram_cas || (!sdram_we && sdram_a[10]))) begin
+      if (u_sdram.cs0 || u_sdram.cs1) $fatal(1, "[TB] incomplete rank broadcast");
+      if (!sdram_cas && !sdram_we) modes <= modes + 1;
+      if (!sdram_cas && sdram_we) refreshes <= refreshes + 1;
+    end
+  end
+
+  task automatic do_write(input [31:0] addr, input integer n, input integer first = 0);
+    integer wi;
+    reg take_aw, take_w;
     begin
-      in_awaddr = addr; wlen = n; wi = 0;
-      aw_drive = 1; w_drive = 1;
-      wait (!aw_drive);
-      wait (!w_drive);
-      wait (in_bvalid);
-      @(posedge clock);
+      @(negedge clock);
+      if (n < 1 || first < 0 || n > 16-first) $fatal(1, "[TB] bad write count");
+      in_awaddr = addr; in_awlen = n[7:0]-1; in_awid = 4'hb;
+      in_awvalid = 1; in_wvalid = 1;
+      wi = 0; in_wdata = wdat[first]; in_wlast = (n == 1);
+      while (in_awvalid || in_wvalid) begin
+        @(posedge clock);
+        take_aw = in_awvalid && in_awready;
+        take_w = in_wvalid && in_wready;
+        @(negedge clock);
+        if (take_aw) begin
+          in_awvalid = 0;
+          in_awaddr = 0;
+        end
+        if (take_w) begin
+          wi++;
+          in_wvalid = (wi < n);
+          in_wlast = (wi == n-1);
+          if (wi < n) in_wdata = wdat[first+wi];
+        end
+      end
+      active_write = 1;
+      do @(posedge clock); while (!(in_bvalid && in_bready));
+      if (in_bresp !== 0 || in_bid !== 4'hb)
+        $fatal(1, "[TB] bad B addr=%h bid=%h resp=%h", addr, in_bid, in_bresp);
+      @(negedge clock);
+      active_write = 0;
     end
   endtask
 
   task automatic do_read(input [31:0] addr, input integer n);
+    integer beat, cycles;
     begin
-      in_araddr = addr; rlen = n;
-      ar_drive = 1;
-      wait (!ar_drive);
-      for (ri = 0; ri < n; ri = ri + 1) begin
+      @(negedge clock);
+      if (n < 1 || n > 16) $fatal(1, "[TB] bad read count");
+      in_araddr = addr; in_arlen = n[7:0]-1; in_arid = 4'ha;
+      in_arvalid = 1;
+      do @(posedge clock); while (!in_arready);
+      @(negedge clock);
+      in_arvalid = 0; in_araddr = 0;
+      active_read = 1;
+      beat = 0; cycles = 0;
+      while (beat < n) begin
+        // Accumulate responses in the FIFO, then allow consecutive transfers.
+        in_rready = !stall_reads || (cycles >= 14 && (cycles < 18 || lfsr[0]));
         @(posedge clock);
-        while (!in_rvalid) @(posedge clock);
-        if (n == 1) rtmp = in_rdata; else rdat[ri] = in_rdata;
-        @(posedge clock);
+        if (in_rvalid && in_rready) begin
+          if (in_rlast !== (beat == n-1) || in_rresp !== 0 || in_rid !== 4'ha)
+            $fatal(1, "[TB] bad R addr=%h beat=%0d last=%b rid=%h resp=%h",
+                   addr, beat, in_rlast, in_rid, in_rresp);
+          if (n == 1) rtmp = in_rdata; else rdat[beat] = in_rdata;
+          beat++;
+        end
+        cycles++;
+        @(negedge clock);
       end
+      in_rready = 1;
+      active_read = 0;
     end
   endtask
 
@@ -143,11 +178,12 @@ module tb;
   integer i;
   initial begin
     #3000000;
-    $display("[TB] GLOBAL TIMEOUT (hang)");
-    $finish;
+    $fatal(1, "[TB] GLOBAL TIMEOUT (hang)");
   end
   initial begin
+    if ($test$plusargs("inject_timeout")) wait (1'b0);
     repeat (20) @(posedge clock);
+    @(negedge clock);
     reset = 0;
     repeat (20) @(posedge clock);
     #150000;   // SDRAM 控制器上电初始化 100us（CKE/PRECHARGE/REFRESH/LMR）
@@ -164,15 +200,15 @@ module tb;
 
     // B: 8 single writes, then burst read
     $display("[TB] B singleW + burstR");
-    for (i = 0; i < 8; i = i + 1) wdat[i] = 32'h22220000;
-    for (i = 0; i < 8; i = i + 1) do_write(32'ha0004480 + 4*i, 1);
+    for (i = 0; i < 8; i = i + 1) wdat[i] = 32'h22220000 + i;
+    for (i = 0; i < 8; i = i + 1) do_write(32'ha0004480 + 4*i, 1, i);
     do_read(32'ha0004480, 8);
     check(32'ha0004480, 8, "B");
 
     // C: 4 single writes, then 4 single reads
     $display("[TB] C singleW + singleR");
-    for (i = 0; i < 4; i = i + 1) wdat[i] = 32'h33330000;
-    for (i = 0; i < 4; i = i + 1) do_write(32'ha0006400 + 4*i, 1);
+    for (i = 0; i < 4; i = i + 1) wdat[i] = 32'h33330000 + i;
+    for (i = 0; i < 4; i = i + 1) do_write(32'ha0006400 + 4*i, 1, i);
     for (i = 0; i < 4; i = i + 1) begin
       do_read(32'ha0006400 + 4*i, 1);
       rdat[i] = rtmp;
@@ -191,6 +227,8 @@ module tb;
     for (i = 0; i < 4; i = i + 1) wdat[i] = 32'h55550000 + i;
     do_write(32'ha0005000, 4);
     do_read(32'ha0005000, 4);
+    if ($test$plusargs("inject_e_first")) rdat[1] = ~rdat[1];
+    check(32'ha0005000, 4, "E-first");
     for (i = 0; i < 4; i = i + 1) wdat[i] = 32'h66660000 + i;
     do_write(32'ha0005000, 4);
     do_read(32'ha0005000, 4);
@@ -203,15 +241,43 @@ module tb;
     do_read(32'ha0007000, 16);
     check(32'ha0007000, 16, "F");
 
-    // G: burst crossing 512-column row boundary (col 0x1FF -> next row)
-    $display("[TB] G row-cross");
+    // G: burst crossing 512-column boundary without crossing a 4 KiB AXI boundary
+    $display("[TB] G column-cross");
     for (i = 0; i < 4; i = i + 1) wdat[i] = 32'h88880000 + i;
-    do_write(32'ha0001ffc, 4);
-    do_read(32'ha0001ffc, 4);
-    check(32'ha0001ffc, 4, "G");
+    do_write(32'ha00007fc, 4);
+    do_read(32'ha00007fc, 4);
+    check(32'ha00007fc, 4, "G");
 
-    if (errors == 0) $display("[TB] ALL PASS");
-    else $display("[TB] FAILURES: %0d", errors);
+    // Same row, bank and column on two ranks. The last word must not alias.
+    $display("[TB] H rank isolation");
+    for (i = 0; i < 8; i++) wdat[i] = 32'h11110000 + i;
+    do_write(32'ha0008000, 8);
+    for (i = 0; i < 8; i++) wdat[i] = 32'h22220000 + i;
+    do_write(32'ha4008000, 8);
+    do_read(32'ha4008000, 8);
+    check(32'ha4008000, 8, "H-rank1");
+    for (i = 0; i < 8; i++) wdat[i] = 32'h11110000 + i;
+    do_read(32'ha0008000, 8);
+    check(32'ha0008000, 8, "H-rank0");
+
+    $display("[TB] I capacity and backpressure");
+    stall_reads = 1;
+    for (i = 0; i < 8; i++) wdat[i] = 32'h99000000 + i;
+    do_write(32'ha2000000, 8);
+    for (i = 0; i < 8; i++) wdat[i] = 32'h99110000 + i;
+    do_write(32'ha7ffffe0, 8);
+    do_read(32'ha7ffffe0, 8);
+    check(32'ha7ffffe0, 8, "I-top");
+    for (i = 0; i < 8; i++) wdat[i] = 32'h99000000 + i;
+    do_read(32'ha2000000, 8);
+    check(32'ha2000000, 8, "I-32MiB");
+
+    repeat (3) @(posedge clock);
+    if (consecutive == 0 || modes == 0 || refreshes < 2)
+      $fatal(1, "[TB] missing consecutive/broadcast coverage");
+    $display("[TB] consecutive=%0d modes=%0d refreshes=%0d", consecutive, modes, refreshes);
+    if (errors != 0) $fatal(1, "[TB] FAILURES: %0d", errors);
+    $display("[TB] ALL PASS");
     $finish;
   end
 endmodule

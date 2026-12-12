@@ -12,15 +12,19 @@ static const char *keyname[] = {
 #define NR_KEYS (sizeof(keyname) / sizeof(keyname[0]))
 #define MAX_EVENTS 256
 
+_Static_assert(SDL_NUMEVENTS <= 32, "event types must fit the SDL_PeepEvents mask");
+
 static SDL_Event ev_queue[MAX_EVENTS];
 static int ev_head = 0, ev_tail = 0, ev_count = 0;
 static uint8_t keystate[NR_KEYS];
 
 static int push_event(SDL_Event *ev) {
   if (ev_count == MAX_EVENTS) return 0;
-  if (ev->type > SDL_USEREVENT) return 0;
-  if ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP) &&
-      ev->key.keysym.sym >= NR_KEYS) return 0;
+  if (ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP) {
+    if (ev->key.keysym.sym >= NR_KEYS) return 0;
+  } else if (ev->type < SDL_USEREVENT || ev->type >= SDL_NUMEVENTS) {
+    return 0;
+  }
   ev_queue[ev_tail] = *ev;
   ev_tail = (ev_tail + 1) % MAX_EVENTS;
   ev_count ++;

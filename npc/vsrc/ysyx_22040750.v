@@ -596,6 +596,10 @@ module ysyx_22040750_clint(
     parameter BASE_ADDR = 'h02000000;
     parameter MTIMECMP_ADDR = 'h4000 + BASE_ADDR;
     parameter MTIME_ADDR = 'hBFF8 + BASE_ADDR;
+    // A 64-bit bus beat covers both words of each timer register. The LSU
+    // selects the read lanes, and WSTRB already selects the written bytes.
+    wire [31:0] clint_rd_base = {I_clint_araddr[31:3], 3'b000};
+    wire [31:0] clint_wr_base = {I_clint_awaddr[31:3], 3'b000};
     // parameter TICKCNT = 12'h01;
     reg [63:0] mtime, mtimecmp;
     // reg [11:0] tick_cnt;
@@ -623,7 +627,7 @@ module ysyx_22040750_clint(
         if(I_rst)
             {wr_mtime, wr_mtimecmp} <= 0;
         else if(aw_handshake)
-            {wr_mtime, wr_mtimecmp} <= {(I_clint_awaddr == MTIME_ADDR), (I_clint_awaddr == MTIMECMP_ADDR)};
+            {wr_mtime, wr_mtimecmp} <= {(clint_wr_base == MTIME_ADDR), (clint_wr_base == MTIMECMP_ADDR)};
         else if(w_handshake)
             {wr_mtime, wr_mtimecmp} <= 0;
         else
@@ -632,12 +636,12 @@ module ysyx_22040750_clint(
         if(I_rst)
             {rd_mtime, rd_mtimecmp} <= 0;
         else if(ar_handshake)
-            {rd_mtime, rd_mtimecmp} <= {(I_clint_araddr == MTIME_ADDR), (I_clint_araddr == MTIMECMP_ADDR)};
+            {rd_mtime, rd_mtimecmp} <= {(clint_rd_base == MTIME_ADDR), (clint_rd_base == MTIMECMP_ADDR)};
         else if(r_handshake)
             {rd_mtime, rd_mtimecmp} <= 0;
         else
             {rd_mtime, rd_mtimecmp} <= {rd_mtime, rd_mtimecmp};
-    // should mtime be read only?
+    // Byte writes merge with the live 64-bit value.
     always @(posedge I_clk)
         if(I_rst)
             mtime <= 0;
@@ -723,6 +727,7 @@ module ysyx_22040750_cpu_core(
     wire IF_ID_allowin;
     wire IF_ID_valid;
     wire IF_ID_stall;
+    wire hazard_stall;
     wire IF_ID_bubble;
     wire IF_ID_input_valid;
     //ID_EX
@@ -812,7 +817,6 @@ module ysyx_22040750_cpu_core(
 	wire csr_timer_intr;
 	// fence.i
 	wire fencei;
-	reg fencei_d;
 	wire ID_EX_fencei;
 	wire EX_MEM_fencei;
 	// wire ID_EX_mtip;
@@ -869,7 +873,11 @@ module ysyx_22040750_cpu_core(
 	// import "DPI-C" function void set_cpu_wr_valid(input logic a []);
     // initial set_cpu_wr_valid(O_mem_wen);
     wire simend;
-    assign simend = (MEM_WB_inst == 32'h00100073) && MEM_WB_valid && !I_rst;
+    // A timer trap can replace an instruction while retaining its debug bits.
+    // Stop only for an actual breakpoint, never the interrupted instruction.
+    assign simend = MEM_WB_valid && !MEM_WB_bubble && !I_rst &&
+                    (MEM_WB_inst == 32'h00100073) && MEM_WB_csr_intr &&
+                    (MEM_WB_csr_intr_no == 64'd3);
     import "DPI-C" function void sim_end();
     always @(posedge I_sys_clk)
     	if (simend)
@@ -893,12 +901,11 @@ module ysyx_22040750_cpu_core(
     assign mem_out = EX_MEM_rs2;
 	// fencei
 	assign fencei = dnpc_sel[3];
-	always @(posedge I_sys_clk)
-		if(I_rst)
-			fencei_d <= 0;
-		else
-			fencei_d <= fencei;
-	assign O_inst_fencei = fencei & ~fencei_d;// from IF_ID, halt pc_ready
+    // Drain any outstanding I miss before invalidating, so that neither a
+    // late refill nor an already returned PC+4 survives the fence. Fire once
+    // per accepted instruction, including consecutive fences.
+    assign IF_ID_stall = hazard_stall | (IF_ID_input_valid && fencei && !I_pc_ready);
+    assign O_inst_fencei = fencei && IF_ID_valid && ID_EX_allowin;
 	assign O_mem_fencei = EX_MEM_fencei & EX_MEM_valid;// from EX_MEM, wb dcache
     localparam MROM_BASE = 32'h20000000;
     localparam MROM_SIZE = 32'h00001000;
@@ -922,10 +929,12 @@ module ysyx_22040750_cpu_core(
     
     ysyx_22040750_npc npc_e(
 		.I_clk(I_sys_clk),
-		.I_rst(I_rst),
+		.I_rst(I_rst | O_inst_fencei),
 		.I_pc_valid(O_pc_valid),
 		.I_pc_ready(I_pc_ready),
-		.I_IF_ID_valid(IF_ID_valid && !IF_ID_bubble),
+        // An interrupt can disappear while EX is busy (e.g. an older SD
+        // clears MTIP). Only save a CSR redirect when ID actually issues.
+        .I_IF_ID_valid(IF_ID_valid && !IF_ID_bubble && (!dnpc_sel[2] || ID_EX_allowin)),
     	// stall
     	//.I_rs1_data(rs1_data),
     	//.I_rs2_data(rs2_data),
@@ -951,6 +960,7 @@ module ysyx_22040750_cpu_core(
 		.I_inst_ready(I_pc_ready),
 		.I_IF_ID_allowin(IF_ID_allowin),
 		.I_fencei(O_inst_fencei),
+        .I_fence_pc(IF_ID_pc),
 		.O_IF_valid(IF_valid),
 		.O_pc(current_pc),
 		.O_inst(current_inst),
@@ -997,7 +1007,7 @@ module ysyx_22040750_cpu_core(
 		.I_EX_intr(ID_EX_csr_mret | ID_EX_csr_intr),
 		.I_MEM_intr(EX_MEM_csr_mret | EX_MEM_csr_intr),
 		.I_WB_intr(MEM_WB_csr_mret | MEM_WB_csr_intr),
-		.O_ID_stall(IF_ID_stall),
+		.O_ID_stall(hazard_stall),
 		.O_EX_stall(ID_EX_stall),
 		.O_MEM_stall(EX_MEM_stall),
 		.O_WB_stall(MEM_WB_stall)
@@ -1166,6 +1176,11 @@ module ysyx_22040750_cpu_core(
 		.O_sel_data(alu_op2)
     );
     
+    // RV64 without C: normalize MEPC once before both bypass and writeback.
+    // MRET must see the aligned value even immediately after a CSR write.
+    wire [63:0] csr_result_raw;
+    assign alu_csr_data = (ID_EX_csr_addr == 12'h341)
+                        ? {csr_result_raw[63:2], 2'b00} : csr_result_raw;
 	ysyx_22040750_alu alu_e(
 		.I_sys_clk(I_sys_clk),
 		.I_rst(I_rst),
@@ -1181,7 +1196,7 @@ module ysyx_22040750_cpu_core(
 		.I_csr_op_sel(ID_EX_csr_op_sel),
 		//.O_mem_addr(mem_addr),
 		.O_result(alu_out),
-		.O_csr_data(alu_csr_data),
+		.O_csr_data(csr_result_raw),
 		.O_result_valid(alu_out_valid)
 	);
 
@@ -1536,7 +1551,7 @@ module ysyx_22040750_csr(
                 MSTATUS: mstatus <= I_wr_data;
                 MIE: mie <= I_wr_data;
                 MTVEC: mtvec <= I_wr_data;
-                MEPC: mepc <= I_wr_data;
+                MEPC: mepc <= {I_wr_data[63:2], 2'b00};
                 MCAUSE: mcause <= I_wr_data;
                 MTVAL: mtval <= I_wr_data;
                 // MIP: mip <= I_wr_data;
@@ -1551,7 +1566,7 @@ module ysyx_22040750_csr(
                        (mstatus_mie ? 64'h80 : 64'h0);
             mie <= mie;
             mtvec <= mtvec;
-            mepc <= {32'b0, I_intr_pc};
+            mepc <= {32'b0, I_intr_pc[31:2], 2'b00};
             mcause <= I_csr_intr_no;
             mtval <= {32'b0, I_csr_tval};
             // mip <= mip;
@@ -1802,7 +1817,9 @@ module ysyx_22040750_dcachectrl #(
     wire b_ack = I_mem_bvalid && O_mem_bready;
     // 写事务启动条件（原 AW_IDLE/WB_IDLE 两处重复表达式，提取为单点）：
     // 三类写事务 = 替换脏行回写 / MMIO 写 / fence.i 逐行回写
-    wire wr_issue = (I_mem_rlast && replace_dirty && ~mmio_process)
+    // RLAST has no meaning outside a valid transfer. Only the final beat
+    // of the active refill can start its dirty victim writeback.
+    wire wr_issue = (rd_x_done && replace_dirty && ~mmio_process)
                   || (mmio_flag && I_cpu_wr_req)
                   || (fencei_process && dirty_table[fencei_index]);
     reg  b_pend;
@@ -1943,7 +1960,7 @@ module ysyx_22040750_dcachectrl #(
     // sram wr_en happen at WR_HIT(cpu partial wr), XX_ALLOCATE(cacheline replacement)
     assign sram_wmask = ~cpu_mask_reg;// cpu wmask is high level valid
     assign sram_wflag = (current_state == WR_HIT) || rd_allocate || wr_allocate;
-    assign sram_rflag = (I_mem_rlast && !mmio_process) || rd_wb || wr_wb;
+    assign sram_rflag = (rd_x_done && !mmio_process) || rd_wb || wr_wb;
     genvar gw;
     generate for(gw=0; gw<WAY_LANES; gw=gw+1) begin: gen_wmaskb
         assign sram_wmaskB[8*gw +: 8] =
@@ -2110,7 +2127,7 @@ module ysyx_22040750_dcachectrl #(
             mmio_process <= 0;
         else if(mmio_flag)
             mmio_process <= 1;
-        else if(I_mem_rlast | b_ack)
+        else if(rd_x_done | b_ack)
             mmio_process <= 0;
         
     // assign mmio_flag = (I_cpu_addr[31:27] != 5'b10000) && (I_cpu_rd_req || I_cpu_wr_req);
@@ -2482,7 +2499,15 @@ module ysyx_22040750_decoder(
     wire [63:0] NO;
     assign NO = I_timer_intr ? 64'h8000_0000_0000_0007 : ECALL ? 64'hb : EBREAK ? 64'h3 : 64'h0;
     // assign NO = ({64{ECALL & ~}} & 64'hb) | ({64{EBREAK}}) | ();
-    assign O_csr_wen = CSRRW | CSRRS | CSRRC | CSRRWI | CSRRSI | CSRRCI;
+    // A zero source field makes CSRRS/CSRRC (including immediate forms)
+    // pure reads. Only forward writes the CSR file will actually commit:
+    // MIP is hardware-driven and unsupported addresses have no write port.
+    wire csr_access = CSRRW | CSRRS | CSRRC | CSRRWI | CSRRSI | CSRRCI;
+    wire csr_writable = (O_csr_addr == 12'h180) || (O_csr_addr == 12'h300) ||
+                        (O_csr_addr == 12'h304) || (O_csr_addr == 12'h305) ||
+                        (O_csr_addr == 12'h341) || (O_csr_addr == 12'h342) ||
+                        (O_csr_addr == 12'h343);
+    assign O_csr_wen = csr_access && csr_writable && (CSRRW || CSRRWI || (rs1 != 0));
     assign O_csr_intr = ECALL | EBREAK | I_timer_intr | target_misaligned;
     assign O_csr_intr_no = NO;
     assign O_csr_mret = MRET;
@@ -2495,7 +2520,7 @@ module ysyx_22040750_decoder(
     //assign O_regin_sel[2] = 0;
     assign O_regin_sel[1] = O_reg_wen & regin_from_mem;
     assign O_regin_sel[0] = O_reg_wen & (~regin_from_mem);
-    assign O_reg_wen = (typeR | typeI | typeU | typeJ | O_csr_wen) & ~target_misaligned;
+    assign O_reg_wen = (typeR | typeI | typeU | typeJ | csr_access) & ~target_misaligned;
     assign O_mem_wen = typeS;
     assign O_mem_wstrb = ({8{SD}} & 8'b11111111)
     		       | ({8{SW}} & 8'b00001111)
@@ -2526,8 +2551,8 @@ module ysyx_22040750_decoder(
     assign O_dnpc_sel[3] = FENCEI;
     assign O_dnpc_sel[2] = csr_jr;
     assign O_dnpc_sel[1] = JALR;
-    // dnpc_sel[0]=顺序(snpc)。fence.i 不改变 PC(pc+4 顺序)，不能当作跳转，
-    // 否则 IF_ID 会插入 nop 冲刷 fence.i 之后已取出的指令(如紧跟的 auipc/jalr)。
+    // fence.i is sequential. The fetch stage restarts at fence PC+4 after
+    // invalidation rather than consuming a potentially stale instruction.
     assign O_dnpc_sel[0] = ~(JALR | JAL | typeB_jr | csr_jr);
     // alu op
     localparam OP_ADD = 15'b000_0000_0000_0001;
@@ -3394,7 +3419,7 @@ module ysyx_22040750_icachectrl #(
             mmio_process <= 0;
         else if(mmio_flag)
             mmio_process <= 1;
-        else if(I_mem_rlast)
+        else if(rd_x_done)
             mmio_process <= 0;
 
     assign O_cpu_rd_ready = (current_state == IDLE) || (current_state == RD_HIT);
@@ -3704,7 +3729,7 @@ module ysyx_22040750_IF_ID_reg(
     always @(posedge I_sys_clk)
         if(I_rst)
             ID_tip_reg <= 0;
-        else if(I_ID_timer_intr && ~ifid_load)
+        else if(I_ID_timer_intr && O_IF_ID_valid && I_IF_ID_allowout && ~ifid_load)
             ID_tip_reg <= 1;
         else if(ifid_load)
             ID_tip_reg <= 0;
@@ -3729,7 +3754,7 @@ module ysyx_22040750_IF_ID_reg(
         if(I_rst)
             O_IF_ID_bubble_inst <= 0;
         else if(ifid_load)
-            O_IF_ID_bubble_inst <= I_IF_ID_jmp;
+            O_IF_ID_bubble_inst <= I_IF_ID_jmp | I_ID_timer_intr | ID_tip_reg;
         else
             O_IF_ID_bubble_inst <= O_IF_ID_bubble_inst;
 endmodule
@@ -3947,7 +3972,11 @@ module ysyx_22040750_npc(
     assign dnpc_src2 = I_dnpc_sel[1] ? I_rs1_data : I_pc;
     assign dnpc_sum = dnpc_src1 + dnpc_src2;
     assign pc_handshake = I_pc_ready && I_pc_valid;
-    assign store_dnpc = (I_pc_valid && !I_pc_ready && !dnpc_reg_valid) || (I_IF_ID_valid && !pc_handshake && dnpc_sel) || (I_IF_ID_valid && (dnpc_sel | intr_sel) && (dnpc != O_dnpc));
+    // The timer redirect disappears as soon as the trap enters EX. Retain
+    // it even when a preceding fetch is waiting and I_pc_valid is low.
+    assign store_dnpc = (I_pc_valid && !I_pc_ready && !dnpc_reg_valid) ||
+                        (I_IF_ID_valid && (dnpc_sel | intr_sel) &&
+                         (!pc_handshake || (dnpc != O_dnpc)));
     // B4-R5b: pending 语义规范式 —— accept 作用于旧值、load 作用于新值：
     //   无握手时 store 一律 arm；与握手同拍时只有"与被接受值不同"才算新值，
     //   相同则视为冗余 store（load=0），避免同一目标被重复请求/重复取指（B4-Q6）。
@@ -3990,6 +4019,7 @@ module ysyx_22040750_pc(
     input I_inst_ready,
     input I_IF_ID_allowin,// allow next inst rd
     input I_fencei,
+    input [31:0] I_fence_pc,
     output O_IF_valid,
     output reg [31:0] O_pc,
     output [31:0] O_inst,
@@ -4017,13 +4047,14 @@ module ysyx_22040750_pc(
     //   load   = 响应到而不能当场交付才入槽；槽满禁止覆盖（原实现该场景会静默覆盖
     //            inst_cache，仅靠 icache 单次交付口头契约兜底；现保持旧值，
     //            由 verif/assert/pc_fetch_check.sv 断言监督该场景不可达）。
-    //   fencei 语义不变：仍只作用于 IF_handshake（PC 更新门），不改变槽捕获/交付。
+    //   fence.i 发出时丢弃返回及槽中旧指令，清空 IF 并从栅栏 PC+4 重新取指。
     reg [31:0] inst_slot;
     reg slot_valid;
     wire accept = slot_valid && I_IF_ID_allowin;
     wire load   = I_inst_valid && !slot_valid && !I_IF_ID_allowin;
+    wire discard_fetch = I_fencei && IF_ready_go && IF_valid;
     always @(posedge I_sys_clk)
-    	if(I_rst)
+        if(I_rst || I_fencei)
     		slot_valid <= 0;
     	else
     		slot_valid <= load || (slot_valid && !accept);
@@ -4032,8 +4063,8 @@ module ysyx_22040750_pc(
     		inst_slot <= 32'b0;
     	else if(load)
     		inst_slot <= I_inst;
-    assign O_pc_valid = IF_allow_in && IF_en;
-    assign O_IF_valid = IF_ready_go && IF_valid;
+    assign O_pc_valid = IF_allow_in && IF_en && !I_fencei;
+    assign O_IF_valid = IF_ready_go && IF_valid && !discard_fetch;
     assign IF_ready_go = I_inst_valid || slot_valid;
     assign IF_allow_in = (!IF_valid) || (IF_ready_go && I_IF_ID_allowin);
     assign IF_handshake = O_pc_valid && I_inst_ready && ~I_fencei;
@@ -4047,13 +4078,15 @@ module ysyx_22040750_pc(
     always @(posedge I_sys_clk)
     	if(I_rst)
     		O_pc <= PC_RESET;
+        else if(I_fencei)
+            O_pc <= I_fence_pc;
     	else if(IF_handshake)
     		O_pc <= I_dnpc;
     	else
     		O_pc <= O_pc;
     // if valid data has gone && no valid ifetch, IF_valid <= 0;
     always @(posedge I_sys_clk)
-    	if(I_rst)
+        if(I_rst || I_fencei)
     		IF_valid <= 0;
     	else if(IF_handshake)
     		IF_valid <= 1;

@@ -21,21 +21,29 @@
 //   复用与 RTL 相同的置位/保持(NBA)语义，避免同拍即回等非规范行为。
 // ============================================================================
 #include <cstdio>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
 #include <vector>
 #include <string>
 #include "verilated.h"
+#include "verilated_sym_props.h"
 #include "verilated_fst_c.h"
 #include "svdpi.h"
+#include "tb_signatures.h"
 #include "Vysyx_22040750.h"
 
 static bool finish = false;
 static uint64_t sim_time = 0;
 
 // ---- DPI-C stubs ---------------------------------------------------------
-extern "C" void set_gpr_ptr(const svOpenArrayHandle) {}
+static const uint64_t *gpr = nullptr;
+static Signature signature;
+extern "C" void set_gpr_ptr(const svOpenArrayHandle r) {
+  // Same Verilator DPI representation as npc/csrc/util/probe.cpp.
+  gpr = (const uint64_t *)((VerilatedDpiOpenVar *)r)->datap();
+}
 extern "C" void set_diff_ptr(unsigned char) {}
 extern "C" void set_mmio_ptr(unsigned char) {}
 extern "C" void set_wb_pc_ptr(const svOpenArrayHandle) {}
@@ -51,12 +59,12 @@ static uint8_t *pmem;   // [0x80000000, 0x88000000) 可缓存物理内存(PA3/�
 static bool  rd_serving = false;   // 当前正在向外回 R 数据（一拍后才给 rvalid）
 static uint32_t rd_addr = 0;
 static uint8_t  rd_size = 0;
-static uint8_t  rd_beats = 1;      // 本突发总拍数 = arlen+1（1=单拍, 4=32B cacheline）
+static uint16_t rd_beats = 1;      // 本突发总拍数 = arlen+1（1=单拍, 4=32B cacheline）
 static uint8_t  rd_beat  = 0;      // 当前已回的第几拍(0..beats-1)
 static bool  aw_hs = false;        // AW 已握手接受
 static bool  wd_hs = false;        // W 全部拍已接收（最后一拍后置真）
 static bool  wd_hs_d = false;      // wd_hs 的一拍延迟（NBA：接收后一拍才对外可查）
-static uint8_t  wr_beats = 1;      // 本写突发总拍数 = awlen+1（1=单拍, 4=32B cacheline）
+static uint16_t wr_beats = 1;      // 本写突发总拍数 = awlen+1（1=单拍, 4=32B cacheline）
 static uint8_t  wr_beat  = 0;      // 当前已接收的第几拍(0..beats-1)
 static uint32_t wr_addr = 0;
 
@@ -74,7 +82,8 @@ static uint8_t &byte_at(uint32_t a) {
   if (a < 0x10000000) return low[a];
   if (a >= 0x2ff00000 && a < 0x31000000) return high[a - 0x2ff00000];
   if (a >= 0x80000000 && a < 0x88000000) return pmem[a - 0x80000000];
-  return low[0];
+  fprintf(stderr, "[TB] unmapped memory address 0x%08x\n", a);
+  exit(1);
 }
 
 static uint64_t read_aligned(uint32_t a) {
@@ -86,7 +95,10 @@ static uint64_t read_aligned(uint32_t a) {
 static void write_strobed(uint32_t a, uint64_t d, uint8_t strb) {
   uint32_t base = a & ~7u;
   for (int i = 0; i < 8; i++)
-    if (strb & (1 << i)) byte_at(base + i) = (d >> (8 * i)) & 0xff;
+    if (strb & (1 << i)) {
+      byte_at(base + i) = (d >> (8 * i)) & 0xff;
+      signature.note(base + i);
+    }
 }
 
 // (a) 用"上一拍已提交的从端寄存器状态"驱动组合输出（下个 posedge 采样）。
@@ -144,6 +156,10 @@ static void slave_commit(Vysyx_22040750 *d) {
     logtx.push_back({sim_time, 'W', wr_addr, 0, d->io_master_awsize, d->io_master_awlen});
   }
   if (aw_hs && !wd_hs && d->io_master_wvalid && d->io_master_wready) {
+    if (bool(d->io_master_wlast) != (wr_beat == wr_beats - 1)) {
+      fprintf(stderr, "[TB] WLAST mismatch at beat %u/%u\n", wr_beat, wr_beats);
+      exit(1);
+    }
     write_strobed(wr_addr + wr_beat * 8, d->io_master_wdata, d->io_master_wstrb);
     logtx.push_back({sim_time, 'D', wr_addr + wr_beat * 8,
                      (uint32_t)d->io_master_wdata, 0, d->io_master_wstrb});
@@ -168,21 +184,29 @@ int main(int argc, char **argv) {
   const char *dump = (argc > 2) ? argv[2] : nullptr;
 
   low  = (uint8_t*)calloc(0x10000000, 1);
-  high = (uint8_t*)calloc(0x00220000, 1); // cover [0x2ff00000, 0x31000000)
+  high = (uint8_t*)calloc(0x31000000 - 0x2ff00000, 1); // cover [0x2ff00000, 0x31000000)
   pmem = (uint8_t*)calloc(0x08000000, 1); // cover [0x80000000, 0x88000000)
+  if (!low || !high || !pmem) { perror("allocating model memory"); return 1; }
   FILE *fp = fopen(argv[1], "rb");
   if (!fp) { fprintf(stderr, "cannot open %s\n", argv[1]); return 1; }
-  fseek(fp, 0, SEEK_END); long sz = ftell(fp); fseek(fp, 0, SEEK_SET);
-  if (sz > 0x00200000) { fprintf(stderr, "img too big %ld\n", sz); return 1; }
+  if (fseek(fp, 0, SEEK_END)) { perror("seeking image"); fclose(fp); return 1; }
+  const long sz = ftell(fp);
+  if (sz <= 0 || sz > 0x00200000 || fseek(fp, 0, SEEK_SET)) {
+    fprintf(stderr, "invalid image size %ld (expected 1..2097152)\n", sz);
+    fclose(fp);
+    return 1;
+  }
 #ifdef NPC_PMEM_BOOT
-  // 主存模式：映像直接装入可缓存区 0x80000000（PC 复位也到 0x80000000）
-  fread(pmem, 1, sz, fp);
+  uint8_t *dst = pmem;
+#else
+  uint8_t *dst = high + 0x00100000;
+#endif
+  size_t loaded = fread(dst, 1, sz, fp);
   fclose(fp);
+  if (loaded != (size_t)sz) { fprintf(stderr, "short image read\n"); return 1; }
+#ifdef NPC_PMEM_BOOT
   printf("PMEM-boot: img size=%ld loaded @0x80000000\n", sz);
 #else
-  // image loads at flash 0x30000000 -> high[0x30000000 - 0x2ff00000]
-  fread(high + 0x00100000, 1, sz, fp);
-  fclose(fp);
   printf("img size=%ld\n", sz);
 
   // boot word at 0x2ffffffc : jal x0, 0x30000000  (offset=4)
@@ -212,11 +236,17 @@ int main(int argc, char **argv) {
   // 超时上限：默认 400000 周期；可用 VTB_MAXT 覆盖（长时间/反例实验按正常运行时长的整数倍设置）
   uint64_t maxt = dump ? 30000 : 400000;
   if (const char *e = getenv("VTB_MAXT")) {
-    unsigned long long v = strtoull(e, nullptr, 0);
-    if (v) maxt = v;
+    char *end = nullptr;
+    errno = 0;
+    const auto v = strtoull(e, &end, 0);
+    if (errno || !v || *end || *e < '0' || *e > '9') {
+      fprintf(stderr, "invalid VTB_MAXT: %s\n", e);
+      return 1;
+    }
+    maxt = v;
   }
   const uint64_t MAXT = maxt;
-  for (sim_time = 0; !finish && sim_time < MAXT; sim_time++) {
+  for (sim_time = 0; !finish && !Verilated::gotFinish() && sim_time < MAXT; sim_time++) {
     if (sim_time > 40) dut->reset = 0;   // 同步复位：沿前撤销，posedge 采样为 0
 
     dut->clock = 1; dut->eval();          // posedge：DUT 采样上一 tick 驱动的从端输出
@@ -228,7 +258,10 @@ int main(int argc, char **argv) {
     if (Verilated::gotError()) failed = true;   // 记录断言失败但不中止，收集全部
   }
   printf("sim ended at t=%llu finish=%d\n", (unsigned long long)sim_time, finish);
-  if (!finish) {
+  if (Verilated::gotFinish()) {
+    fprintf(stderr, "[TB] unexpected Verilator finish\n");
+    failed = true;
+  } else if (!finish) {
     printf("[TIMEOUT] no ebreak within %llu cycles (VTB_MAXT) -> FAIL\n", (unsigned long long)MAXT);
     failed = true;   // 卡死/死锁不再误判为 PASS
   }
@@ -246,6 +279,13 @@ int main(int argc, char **argv) {
     printf("t=%-8llu  %c  addr=0x%08x size=%u strb=0x%02x data=0x%08x\n",
            (unsigned long long)x.t, x.type, x.addr, x.size, x.strb, x.data);
 
+  std::string name(argv[1]);
+  name.erase(0, name.find_last_of('/') + 1);
+  if (name.size() >= 4 && name.substr(name.size()-4) == ".bin") name.resize(name.size()-4);
+  const bool ok = signature.check(name, low + Signature::base, gpr);
+  printf("[SIGNATURE] %s %s\n", name.c_str(), ok ? "MATCH" : "FAIL");
+  dut->final();
+  failed |= !ok || Verilated::gotError();
   delete dut;
   free(low); free(high); free(pmem);
   printf("%s\n", failed ? "RESULT: FAIL" : "RESULT: PASS");

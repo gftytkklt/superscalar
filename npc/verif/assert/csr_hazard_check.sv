@@ -42,9 +42,10 @@ module csr_hazard_check (
         pending_wb  ? wb_csr : committed;
 
   always @(posedge clk) begin
+    // IALIGN=32 applies to the bypass result as well as the stored CSR.
     if (!rst && id_reads_mepc)
-      if (csr_forward != expected) $error("CSR hazard on MEPC: ID read=%016h, expected=%016h",
-                    csr_forward, expected);
+      if (csr_forward != {expected[63:2], 2'b00}) $error("CSR hazard on MEPC: ID read=%016h, expected=%016h",
+                    csr_forward, {expected[63:2], 2'b00});
   end
 endmodule
 

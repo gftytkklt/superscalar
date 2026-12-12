@@ -1,7 +1,7 @@
 # PSRAM 可缓存区 32B burst 读写检查（主存模式 ptest）
 # 验证可缓存 PSRAM [0x80000000, 0x80400000) 支持 32B cacheline 对齐 burst 读写：
 #   - 数据区 0x80010000（远离代码区 0x80000000）：写 4×sd = 32B，读回校验
-#   - 0x8003ffc0（旧 256KB 窗口上界 0x80040000 的边界用例）：burst [0x8003ffc0, 0x80040000)
+#   - 0x803fffe0（4 MiB 窗口上界 0x80400000 的边界用例）：burst [0x803fffe0, 0x80400000)
 # 任何校验失败 err++，err 写回 SRAM(0x0f000000) 供 tb 检查，然后 ebreak。
 	.section .text
 	.globl _start
@@ -35,8 +35,8 @@ e1:
 	addi s9, s9, 1
 ok1:
 
-	# ---- 32B burst @ 4MB 上界附近 0x8003ffc0 ----
-	li   t0, 0x8003ffc0
+	# ---- 32B burst @ 4MB 上界附近 0x803fffe0 ----
+	li   t0, 0x803fffe0
 	li   t1, 0x5555555500000005
 	sd   t1, 0(t0)
 	li   t1, 0x6666666600000006

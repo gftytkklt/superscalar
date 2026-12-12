@@ -22,6 +22,7 @@ import sys
 import time
 
 import numpy as np
+from trace_reader import records
 
 STREAMS = {"F": 0, "R": 1, "W": 2}
 NAMES = ["F", "R", "W"]
@@ -29,14 +30,11 @@ NAMES = ["F", "R", "W"]
 
 def parse_trace(path, max_n=0):
     ops, addrs = [], []
-    with open(path, "r") as f:
-        for ln in f:
-            if len(ln) < 3 or ln[0] not in STREAMS:
-                continue
-            ops.append(STREAMS[ln[0]])
-            addrs.append(int(ln[2:].strip(), 16))
-            if max_n and len(addrs) >= max_n:
-                break
+    for op, addr in records(path):
+        ops.append(STREAMS[op])
+        addrs.append(addr)
+        if max_n and len(addrs) >= max_n:
+            break
     return ops, addrs
 
 
@@ -258,13 +256,15 @@ def main():
     ap.add_argument("--no-general", action="store_true", help="只测编码，不叠 gzip/bzip2/xz")
     args = ap.parse_args()
 
+    if args.max < 0:
+        ap.error("--max 应非负")
     ops, addrs = parse_trace(args.trace, args.max)
     if not ops:
         print("空 trace", file=sys.stderr)
         return 1
     os.makedirs(args.out, exist_ok=True)
     lines = []
-    hdr = f"# trace={args.trace}  records={len(ops):,}  raw_text={os.path.getsize(args.trace):,}B"
+    hdr = f"# trace={args.trace}  records={len(ops):,}  file={os.path.getsize(args.trace):,}B  sample_text={11*len(ops):,}B  max={args.max}"
     lines.append(hdr)
     lines.append("")
     lines.append("## 1) 编码格式（无通用压缩器）")
@@ -278,6 +278,8 @@ def main():
         data, te = timed(lambda e=enc: e(ops, addrs))
         dec_data, td = timed(lambda d=data: dec(d))
         ok = dec_data == (ops, addrs)
+        if not ok:
+            ap.error(f"{name} roundtrip FAIL")
         encoded[name] = data
         lines.append(f"| {name} | {len(data):,} | {raw_bytes/len(data):.2f}× | {mb/te:.1f} | {mb/td:.1f} | {'OK' if ok else 'FAIL'} |")
         print(f"[enc] {name:8s} {len(data):>10,}B  {raw_bytes/len(data):5.2f}×  enc {mb/te:6.1f}MB/s  dec {mb/td:6.1f}MB/s  {'OK' if ok else 'FAIL'}")
@@ -291,7 +293,8 @@ def main():
             for gname, gc, gd in GENERAL:
                 cdata, tc = timed(lambda d=data, f=gc: f(d))
                 back, td = timed(lambda d=cdata, f=gd: f(d))
-                assert back == data
+                if back != data:
+                    ap.error(f"{name}+{gname} roundtrip FAIL")
                 line = (f"| {name} | {gname} | {len(cdata):,} | {raw_bytes/len(cdata):.2f}× | "
                         f"{(1-len(cdata)/len(data))*100:.1f}%↓ | {len(data)/1e6/tc:.1f} | {len(data)/1e6/td:.1f} |")
                 lines.append(line)

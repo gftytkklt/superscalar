@@ -14,6 +14,10 @@
 void nvboard_bind_all_pins(TOP_NAME* top);   // 由 auto_pin_bind.cpp 生成
 #endif
 
+void init_perf_traces(const char *image, const char *ref);
+void close_perf_traces();
+void retire_trace(unsigned pc);
+
 static TOP_NAME* soc = NULL;
 
 bool finish = false;
@@ -40,10 +44,16 @@ static unsigned wave_div() {
 
 int main(int argc, char** argv){
     printf("hello ysyx!\n");
-    if(argc > 1){
-      img_path = argv[1]; // hard encoding
+    #ifdef CONFIG_DIFFTEST
+    if (argc < 3 || !argv[2][0]) {
+      fprintf(stderr, "usage: %s IMAGE REF_SO\n", argv[0]);
+      return 2;
     }
-    init_memory(img_path, FLASH);
+    #endif
+    img_path = argc > 1 ? argv[1] : NULL;
+    if (!init_memory(img_path, FLASH)) return 2;
+    init_perf_traces(img_path, argc > 2 ? argv[2] : nullptr);
+    int status = 1; // Only a checked, natural GOOD TRAP can succeed.
     Verilated::commandArgs(argc, argv);
     // 运行期波形开关：仅 WAVE_ON=1 时 dump（无论二进制是否带 trace 支持）。
     const char* won = getenv("WAVE_ON");
@@ -116,6 +126,8 @@ int main(int argc, char** argv){
               ((sim_time >> 1) % wave_div() == 0)) tfp->dump(sim_time);
         }
         #endif
+        // Same registered WB event as difftest, also available when DIFF=0.
+        if (diff_valid && posedge_phase) retire_trace(*wb_pc);
         #ifdef CONFIG_DIFFTEST
         // printf("wb_pc: %x\n", *wb_pc);
         // printf("%lu: after eval %d %x\n", sim_time, diff_valid, *wb_pc);
@@ -131,25 +143,40 @@ int main(int argc, char** argv){
           }
         }
         #endif
-        // difftest_step(*wb_pc, cpu_gpr, sim_time);
+        if (Verilated::gotFinish()) {
+          printf("[SIM] $finish requested by RTL (watchdog/hang?) at t=%lu, cycles=%lu\n",
+                 sim_time, (sim_time + 1)/2);
+          break;
+        }
+        if (finish) {
+          if (!diff_valid || !posedge_phase || *wb_inst != 0x00100073) {
+            fprintf(stderr, "[SIM] ebreak without a valid WB event\n");
+          } else if (cpu_gpr[10]) {
+            printf("%lu: %s at pc = 0x%08x, ret code=0x%lxh\n", sim_time,
+                   ANSI_FMT("HIT BAD TRAP", ANSI_FG_RED), *wb_pc, cpu_gpr[10]);
+          } else {
+            printf("%lu: %s at pc = 0x%08x\n", sim_time,
+                   ANSI_FMT("HIT GOOD TRAP", ANSI_FG_GREEN), *wb_pc);
+            status = 0;
+          }
+          break;
+        }
         sim_time++;
         // SIM_END: 提前终止（调试用，避免卡死无限跑）
         {
           static unsigned long s_end = (getenv("SIM_END") ? strtoul(getenv("SIM_END"),NULL,10) : 0ul);
-          if (s_end && sim_time >= s_end) { printf("[SIM] t=%lu reach SIM_END\n", sim_time); fflush(stdout); break; }
-        }
-        // 看门狗等 RTL 侧 $finish 的响应：Verilator 置 gotFinish，主循环需自行退出
-        if (Verilated::gotFinish()) {
-          printf("[SIM] $finish requested by RTL (watchdog/hang?) at t=%lu, cycles=%lu\n",
-                 sim_time, sim_time/2);
-          fflush(stdout);
-          break;
+          if (s_end && sim_time >= s_end) {
+            printf("[SIM] t=%lu reach SIM_END\n", sim_time);
+            status = 3;
+            break;
+          }
         }
         // 周期性 flush：长仿真重定向到文件时，PERF[snap] 等输出能及时落盘，
         // 即便中途 Ctrl-C(终止) 也能在日志里看到最近的性能计数器快照。
         if ((sim_time & 0xfffff) == 0) fflush(stdout);
     }
     soc->final();
+    close_perf_traces();
     #ifdef CONFIG_NVBOARD
     nvboard_quit();
     #endif
@@ -161,6 +188,6 @@ int main(int argc, char** argv){
     #endif
     delete soc;
     printf("bye ysyx!\n");
-    return 0;
+    return status;
 }
 

@@ -32,18 +32,18 @@ module hazard_forward_check (
       if (mem_stall != 0 && !mem_valid)  $error("HZD: MEM match without MEM valid");
       if (wb_stall != 0 && !wb_valid)    $error("HZD: WB match without WB valid");
       // ③ 完备性：五要素组合 ⇔ match（6 组全查）
-      if (stall_en[1] && (rs1_addr == ex_rd) && ex_wen && ex_valid && !ex_stall[1])
-        $error("HZD: EX/rs1 match incomplete");
-      if (stall_en[0] && (rs2_addr == ex_rd) && ex_wen && ex_valid && !ex_stall[0])
-        $error("HZD: EX/rs2 match incomplete");
-      if (stall_en[1] && (rs1_addr == mem_rd) && mem_wen && mem_valid && !mem_stall[1])
-        $error("HZD: MEM/rs1 match incomplete");
-      if (stall_en[0] && (rs2_addr == mem_rd) && mem_wen && mem_valid && !mem_stall[0])
-        $error("HZD: MEM/rs2 match incomplete");
-      if (stall_en[1] && (rs1_addr == wb_rd) && wb_wen_v && wb_valid && !wb_stall[1])
-        $error("HZD: WB/rs1 match incomplete");
-      if (stall_en[0] && (rs2_addr == wb_rd) && wb_wen_v && wb_valid && !wb_stall[0])
-        $error("HZD: WB/rs2 match incomplete");
+      if (ex_stall[1] != (stall_en[1] && ex_rd != 0 && (rs1_addr == ex_rd) && ex_wen && ex_valid))
+        $error("HZD: EX/rs1 match incorrect");
+      if (ex_stall[0] != (stall_en[0] && ex_rd != 0 && (rs2_addr == ex_rd) && ex_wen && ex_valid))
+        $error("HZD: EX/rs2 match incorrect");
+      if (mem_stall[1] != (stall_en[1] && mem_rd != 0 && (rs1_addr == mem_rd) && mem_wen && mem_valid))
+        $error("HZD: MEM/rs1 match incorrect");
+      if (mem_stall[0] != (stall_en[0] && mem_rd != 0 && (rs2_addr == mem_rd) && mem_wen && mem_valid))
+        $error("HZD: MEM/rs2 match incorrect");
+      if (wb_stall[1] != (stall_en[1] && wb_rd != 0 && (rs1_addr == wb_rd) && wb_wen_v && wb_valid))
+        $error("HZD: WB/rs1 match incorrect");
+      if (wb_stall[0] != (stall_en[0] && wb_rd != 0 && (rs2_addr == wb_rd) && wb_wen_v && wb_valid))
+        $error("HZD: WB/rs2 match incorrect");
       // ④ 前递选择与 EX > MEM > WB 优先级一致（rs1/rs2 对称 6 条）
       if (ex_stall[1] && ex_wen && rs1_fwd != ex_data)
         $error("FWD: rs1 should select EX");

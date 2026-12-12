@@ -1,5 +1,7 @@
 # "一生一芯" 工程项目（ysyx-workbench）
 
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](npc/verif/records/process/system_followup_20261212/README.md) · [原回归发现的反例](npc/verif/records/process/system_regression_20261212/README.md) · [首批修改与实验](npc/verif/records/process/system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+
 > **2026-12-12 全项目审阅** · [结果及证据](npc/verif/records/process/system_review_20261212/README.md) · [多核超标量乱序 RISC-V 开发路线](npc/verif/records/process/system_review_20261212/roadmap/README.md)。路线为建议，Linux M2-P1 仍在设计讨论。
 
 > **当前主线（2026-10-21）**：CRP既有批准范围已确认并[关闭提交65edf6c](npc/verif/records/process/code_correctness_review/repair-status/final-20261021/README.md#closure-20261021)；109修复验收通过、6延期/Partial、2能力移交、2无需实施闭合，原未测限制保留。用户要求回到Linux启动主线；M1已交接，[M2计划v0.2](npc/verif/docs/LINUX_M2_PLAN.md)已获用户确认，P1已Start / Active（设计讨论）。唯一下一入口见[TASK_QUEUE / Linux Next](.agent/TASK_QUEUE.md#linux-next)；下方各日期的CCR/CRP状态保留历史截面。
@@ -48,8 +50,8 @@
 
 | 层 | 对象 | 主要技术与入口 |
 | --- | --- | --- |
-| L1 裸核微验证 | CPU 核 + 自写 AXI 内存模型 | `npc/verif` 的 `make`/`run`/`fst`（15 例定向微测试）、`ptest`/`pfst`（主存模式）、`assert`/`assert-cache`（12 个源文件，58 处 `$error`） |
-| L2 形式化 | 核/缓存/总线模块（裁剪 RTL + 50 个 `PROBE_*`） | `make formal` 四件（div/axiburst/icache/pipeline；`pipeline` 默认 12，历史深探 20） |
+| L1 裸核微验证 | CPU 核 + 自写 AXI 内存模型 | `npc/verif` 的 `make`/`run`/`fst`（15 例定向微测试）、`ptest`/`pfst`（主存模式）、`assert`/`assert-cache`（12 个源文件，62 处 `$error`） |
+| L2 形式化 | 核/缓存/总线模块（裁剪 RTL + 53 个 `PROBE_*`） | `make formal` 四件（div/axiburst/icache/pipeline；`pipeline` 默认 12，历史深探 20） |
 | L3 全系统 + difftest | `ysyxSoCFull` + NEMU 参考模型 | `npc` 的 `make DIFF=1 sim IMG=<镜像绝对路径>` + AM/cpu-tests/riscv-tests 套件（riscv-tests 历史 NPC 自校验 66 PASS/1 SKIP） |
 | L4 性能/面积 | SoC+总线延迟模型 / 综合网表 | 性能计数器与看门狗（`make perf` 历史 r=3.5，18,318,000/1,352,016）、cachesim、`npc/verif/sta/` STA 与部件频率探针 |
 

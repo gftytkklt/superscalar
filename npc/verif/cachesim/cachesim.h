@@ -11,8 +11,8 @@
 //
 // 成本模型（每区域可配置，本文件只做初值，测量/配置可校正）：
 //   命中            : hit_lat（默认 2）
-//   读缺失(缓存区)  : refill_cycles = base[reg] · (block_bytes / 32)   // refill 长度按块大小线性
-//   写缺失(写分配)  : refill_cycles + (被替换块 dirty ? wb_cycles : 0)
+//   读/写缺失(缓存区)  : refill_cycles = base[reg] · (block_bytes / 32)   // refill 长度按块大小线性
+//   替换脏行        : 在 refill_cycles 之外累加被替换块所在区域的 wb_cycles
 //   wb_cycles       : wb_base[reg] · (block_bytes / 32)
 //   非缓存区(MMIO)  : mmio_cycles[reg]
 // 区域按地址：PSRAM [0x80000000,0x80400000) flash [0x30000000,0x40000000)
@@ -50,7 +50,7 @@ struct CacheParams {
 };
 
 // 按"8KB=8×1KB SRAM，整颗为单位"约束，用 SRAM 数构造一个合法 CacheParams。
-// 返回 true 表示合法：ways*block_bytes == 16*nsram 且 sets==64。
+// 返回 true 表示合法：ways*block_bytes == 16*nsram，sets==64，行长为不小于 16 的二次幂。
 bool make_cache_from_srams(int nsram, bool is_icache, uint64_t want_block,
                            uint32_t want_ways, CacheParams* out, std::string* err);
 
@@ -78,7 +78,7 @@ class Cache {
   uint64_t wb_cycles() const { return wb_cycles_; }
   uint64_t mmio_cycles() const { return mmio_cycles_; }
   uint64_t direct_cycles() const { return direct_cycles_; } // 命中
-  // 额外停顿（不含命中延迟）：missing refill + 脏写回 + MMIO 直达 —— 这才是真正"内存拖慢"的部分
+  // 额外停顿（不含命中延迟）：missing refill + 脏写回 + MMIO 直达，服务时间允许重叠
   uint64_t stall_cycles() const { return refill_cycles_ + wb_cycles_ + mmio_cycles_; }
   double hit_rate() const { return (hits_+misses_)? (double)hits_/(hits_+misses_) : 0.0; }
   uint64_t accesses() const { return hits_+misses_; }
@@ -89,7 +89,7 @@ class Cache {
   CacheParams p_;
   struct Line { uint64_t tag; bool valid, dirty; Line(): tag(0), valid(false), dirty(false){} };
   std::vector<std::vector<Line> > cache_;   // [set][way]
-  uint32_t set_mask_, tag_shift_;
+  uint32_t set_mask_, offset_bits_, tag_shift_;
   uint64_t hits_, misses_, refill_cycles_, wb_cycles_, mmio_cycles_, direct_cycles_;
   uint64_t miss_r_[R_NUM], miss_w_[R_NUM];   // 缺失按 区域×读/写
   uint32_t rr_ptr_;                           // 多路替换指针（ways>2 时轮转；2 路用 RTL 精确策略）

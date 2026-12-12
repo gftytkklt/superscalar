@@ -99,7 +99,7 @@ module axiburst_axi (
     I_m_awlen   = 8'd0; I_m_awsize = 3'd0; I_m_awburst = 2'd0;
     I_m_wdata   = 64'd0; I_m_wvalid = 1'b0; I_m_wlast = 1'b0; I_m_wstrb = 8'd0;
     I_m_bready  = 1'b1;
-    I_s_arready = 1'b1;    // 从端无背压 (被 on-serviced 覆盖)
+    I_s_arready = (st >= 4'd6);  // 首次地址保持两个周期，随后全速响应
     I_s_rlast   = 1'b1;
     I_s_awready = 1'b0; I_s_wready = 1'b0; I_s_bvalid = 1'b0;
   end
@@ -148,6 +148,8 @@ module axiburst_axi (
   end
   always @(posedge I_clk) begin
     if (!I_rst && O_m_rvalid && I_m_rready) begin
+      assert (mbeat < 4);
+      assert (O_m_rlast == (mbeat == 3));
       case (mbeat)
         3'd0: assert (O_m_rdata === 64'h0000000200000001); // {word1, word0}
         3'd1: assert (O_m_rdata === 64'h0000000400000003); // {word3, word2}
@@ -167,6 +169,16 @@ module axiburst_axi (
   always @(posedge I_clk) begin
     if (!I_rst && arvalid_d && !arready_d && !O_s_arvalid)
       assert (0);
+  end
+
+  reg [5:0] elapsed;
+  always @(posedge I_clk) begin
+    if (I_rst) elapsed <= 0;
+    else begin
+      elapsed <= elapsed + 1;
+      if (elapsed >= 30) assert (mbeat == 4);
+      cover (O_s_arvalid && !I_s_arready);
+    end
   end
 
   // cover: 读完成

@@ -9,7 +9,8 @@ int main(int argc, char *argv[]) {
 
   char buf[16];
   sprintf(buf, "%d", n + 1);
-  execl(argv[0], argv[0], buf, NULL);
-  printf("exec-test: execl failed\n");
+  // NTerm keeps the typed command in argv[0]. Search PATH for bare names.
+  execlp(argv[0], argv[0], buf, (char *)NULL);
+  printf("exec-test: execlp failed\n");
   return EXIT_FAILURE;
 }

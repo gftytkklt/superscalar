@@ -1,5 +1,7 @@
 # npc — 自研 RISC-V64 处理器
 
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](verif/records/process/system_followup_20261212/README.md) · [原回归发现的反例](verif/records/process/system_regression_20261212/README.md) · [首批修改与实验](verif/records/process/system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+
 > **当前主线（2026-10-21）**：CRP既有批准范围已确认并[关闭提交65edf6c](verif/records/process/code_correctness_review/repair-status/final-20261021/README.md#closure-20261021)；109修复验收通过、6延期/Partial、2能力移交、2无需实施闭合，原未测限制保留。用户要求回到Linux启动主线；M1已交接，[M2计划v0.2](verif/docs/LINUX_M2_PLAN.md)已获用户确认，P1已Start / Active（设计讨论）。唯一下一入口见[TASK_QUEUE / Linux Next](../.agent/TASK_QUEUE.md#linux-next)；下方各日期的CCR/CRP状态保留历史截面。
 
 > **2026-12-12 静态核对**：[全项目审阅](verif/records/process/system_review_20261212/README.md) · [核心与异常反例](verif/records/process/system_review_20261212/core/README.md) · [缓存、互连与地址边界](verif/records/process/system_review_20261212/fabric/README.md) · [多核超标量乱序候选路线](verif/records/process/system_review_20261212/roadmap/README.md)。本轮未重跑仿真、形式化或 STA，路线不改变 M2-P1 停点。
@@ -15,7 +17,7 @@
 - 复位 PC：Flash 模式 `0x2FFFFFFC`（首取 `0x30000000`）；主存模式（`NPC_PMEM_BOOT`）`0x7FFFFFFC`（首取 `0x80000000`）
 - 访存模型：AXI4（核内 64 位数据总线；cacheable 32B 突发 / MMIO 单拍）
 - 常用开关：编译期 `DIFF/WAVE/WITH_TRACE/WITH_SDL`，运行期 `WAVE_ON`。延迟校准用 `PERF=1`，比例选项见 §4.1。
-- AM 构建由 `BOOT_MODE/HEAP_SIZE` 选择布局与堆，见 [npc.mk](../abstract-machine/scripts/platform/npc.mk)。`CACHESIM_TRACE` 和 `PERF_CTR_TRACE` 分别指定访存记录和计数器 CSV 的输出路径。
+- AM 构建由 `BOOT_MODE/HEAP_SIZE` 选择布局与堆，见 [npc.mk](../abstract-machine/scripts/platform/npc.mk)。`CACHESIM_TRACE`、`RETIRE_TRACE` 和 `PERF_CTR_TRACE` 分别指定取指及数据请求、有效 WB 事件和计数器 CSV 的输出路径。
 
 ---
 
@@ -40,7 +42,7 @@ npc/
 │   ├── tests/               # 汇编微测试 15 例：bug2_csr/bug3_div/bug4_fencei/cache_data/cache_region/
 │   │                        #   fencei_cache/fencei_pipeline/lduse_fwd/partial_store/pmem_stress/
 │   │                        #   psram_burst/residual_mret/mret_status/inst_misaligned/shift_fwd
-│   ├── assert/              # 12 个 .sv，源码共 58 处 $error，编译配置与覆盖限制见 §5
+│   ├── assert/              # 12 个 .sv，源码共 62 处 $error，编译配置与覆盖限制见 §5
 │   ├── formal/              # SymbiYosys 有界检查：div.sby(z3,100)/axiburst.sby(z3,35)/
 │   │                        #   icache.sby(boolector,20)/pipeline.sby(boolector,12，历史另测 20)
 │   │                        #   + props_*.sv + trim_rtl.py（props_dcache.sv 为残留：dcache.sby 已移除）
@@ -101,10 +103,10 @@ ysyx_22040750 (vsrc/ysyx_22040750.v)
   `alu_out_valid` 反压流水。
 - **访存**：cpu_core 以握手接口（`pc/mem_addr/rvalid/...`）连缓存；缓存内部转 AXI4。I 缓存只用
   AR/R 通道，D 缓存同时用 AW/W/B（写响应）通道；读通道经 `axi_crossbar` 仲裁后上总线。
-- **异常/中断**：ECALL、EBREAK、定时中断及已实现的指令目标错位（cause 0）走陷入路径，MRET 返回。仿真另用 WB 原始 EBREAK 触发退出，定时中断与其重合时的风险见[核心审阅](verif/records/process/system_review_20261212/core/README.md#timer-exit)。CLINT 当前仅对 mtime、mtimecmp 的精确起始地址产生读响应。
+- **异常/中断**：ECALL、EBREAK、定时中断及已实现的指令目标错位（cause 0）走陷入路径，MRET 返回。仿真仅在非气泡有效 WB 命中 EBREAK 且原因为 3 时退出。见[中断和自修改代码复测](verif/records/process/system_repairs_20261212/core/README.md)。CLINT 支持 mtime、mtimecmp 的 64 位访问与高低 32 位访问。未映射地址响应仍待定义。[分字读写与 MEPC 验证](verif/records/process/system_followup_20261212/core/README.md)。
 - **Cache（B3）**：`icachectrl`/`dcachectrl` 的**行位宽与几何已参数化**（`WAY_W/WAY_LANES/LANE_W`，
   E4.1）。默认配置仍固定 2 路、替换逻辑及顶层 SRAM 组织，控制器的缓存突发长度按 `WAY_LANES-1` 计算。修改几何时须核对顶层和总线伙伴，见 `verif/docs/STAGE_B3_CACHE_PERF.md` §2。
-- **SoC 侧**：`ysyxSoC/soc/SoC.scala` 直接实例化 `AXI4SDRAM`。Scala 声明为 32 MiB，现有控制器和双 rank 模型按 128 MiB 组织，生成顶层的路由还宽于此范围。不同地址层次见[互连审阅](verif/records/process/system_review_20261212/fabric/README.md)。
+- **SoC 侧**：`ysyxSoC/soc/SoC.scala` 直接实例化 `AXI4SDRAM`。本地两份 Scala 声明已校正为 128 MiB，现有控制器和双 rank 模型按 128 MiB 组织，生成顶层的路由还宽于此范围。不同地址层次见[互连审阅](verif/records/process/system_review_20261212/fabric/README.md)。
   `perip/amba/apb_delayer.v`（APB 延迟校准，由 `PERF_DELAY` 门控）、`axi4_delayer.v`
   （AXI 延迟校准）、`axi64to32.v`（64→32，宽拍拆分时强制 INCR）；颗粒模型
   `perip/sdram/sdram.v` 读输出为 CAS 流水线（支持背靠背读；P-D 双根因见 records）。
@@ -134,7 +136,7 @@ ysyx_22040750 (vsrc/ysyx_22040750.v)
 - **证据（当时）**（`bug2_csr.S`）：`csrw mepc,0x12345678` 后紧跟 `csrr t1,mepc` 得 `t1=0`；
   且该 `csrr` 用旧值把 `mepc` 从 `0x12345678` 改回 0。
 - **修复**：新增 `ysyx_22040750_csr_foward`（`ysyx_22040750.v:1438–1468`），按
-  `I_csr_wen_EX/MEM/WB` 门控，按 EX→MEM→WB→ID 的顺序选择同址值。常规 MEPC 用例不能覆盖 [MIP 动态位与被忽略写的前递](verif/records/process/system_review_20261212/core/README.md#csr-mip)。
+  `I_csr_wen_EX/MEM/WB` 门控，按 EX→MEM→WB→ID 的顺序选择同址值。[MIP 与零源纯读](verif/records/process/system_repairs_20261212/core/README.md)另有定向实验，旁路仅采信真实 CSR 写。
 - **验证**：`bug2_csr` 微测试 + `csr_hazard_check.sv` 断言均 PASS。
 
 ### 3.3 【已修复】有符号除零（负被除数）商错误
@@ -195,7 +197,7 @@ make -C npc sim IMG="$PWD/npc/test_prog/build/ps2_probe.bin" DIFF=1 WITH_SDL=0 W
 ```
 
 - **波形**：`WITH_TRACE=1` 打开 Verilator 追踪支持，`WAVE=1` 编译宿主 VCD 逻辑，`WAVE_ON=1` 运行时写出波形。默认路径相对运行目录为 `build/soc.vcd`。按上升沿采样，`WAVE_DIV` 控制抽样，`WAVE_START/WAVE_END/SIM_END` 使用半周期计数。
-- **对拍与判定**：仿真中在有效 WB 对应的上升沿比对该步 PC 和执行后的 GPR。MMIO 标记会跳过 REF 执行并同步 PC/GPR。当前接口不直接核对 CSR、特权态或内存。检查完整日志，要求自检签名正确、自然结束并有 GOOD，无 BAD、DIFF ABORT、超时或看门狗停止。进程可能在报错后仍返回 0。受控停止的交互程序按指定里程碑另判。构建指纹还可能遗漏头文件和 `DEBUG_AXIDLY`，见 [NCR-F0015–17](verif/records/process/npc_correctness_review/u1/HOST_BUILD_REVIEW.md)。
+- **对拍与判定**：仿真中在有效 WB 对应的上升沿比对该步 PC 和执行后的 GPR。MMIO 标记会跳过 REF 执行并同步 PC/GPR。当前接口不直接核对 CSR、特权态或内存。检查完整日志，要求自检签名正确、自然结束并有 GOOD，无 BAD、DIFF ABORT、超时或看门狗停止。宿主成功返回 0，BAD、DIFF ABORT 或 RTL 异常结束返回 1，输入或依赖错误返回 2，主动 SIM_END 返回 3。受控停止的交互程序按指定里程碑另判。已补宿主头文件依赖和 `DEBUG_AXIDLY` 指纹，旧问题，见 [NCR-F0015–17](verif/records/process/npc_correctness_review/u1/HOST_BUILD_REVIEW.md)。
 - **性能**：`make -C npc perf` 固定 microbench 的 `mainargs=test HEAP_SIZE=0x400000 WITH_TRACE=0 PERF=1`，建议另显式指定 `WAVE=0`。APB 和 AXI 延迟模型默认 r=3.5，`PERF_R426=1` 选 4.25，`PERF_R45=1` 选 4.5，后者优先。默认比例下的 [18,318,000 周期 / 1,352,016 个 WB 事件](verif/records/process/RTL_STD_MODELS_FINAL.md) 是历史样本。比较前应配对模型、镜像、布局、校准比例和停止条件。
 - **NVBoard 演示**：`make -C npc/test_prog run PROC=gpio_demo.c WITH_SDL=y SIM_END=1000000000` 也进入 `sim`。引脚见 `npc/constr/ysyxSoCFull.nxdc`。限时退出只用于观察演示。
 
@@ -215,8 +217,8 @@ make -C npc/verif ptest T=cache_data # 主存模式
 make -C npc/verif all                # 遍历 tests/*.S，逐例检查日志
 ```
 
-- 普通模式首取 `0x30000000`。主存模式将同一 Flash 链接产物的 .text 装到 `0x80000000`，仅适用于能在该布局运行的用例。普通模式的 Flash 后备空间与大小检查不一致，较大镜像应先核对 [NCR-F0006](verif/records/process/npc_correctness_review/FINDINGS.md)。
-- `tb_main.cpp` 打印 SRAM 与 AXI 日志，检查超时和仿真错误。EBREAK 只置 finish，未统一判定 a0 或签名。对 `bug2_csr` 还须检查 SRAM 起始和 +8 的 64 位值均为 `0x12345678`。`all` 循环可能吞掉子任务失败，须逐例检查构建、运行、预期结果及完整性。保留旧证据时勿使用 `clean`，它会删除整个 `npc/verif/build`。
+- 普通模式首取 `0x30000000`。主存模式将同一 Flash 链接产物的 .text 装到 `0x80000000`，仅适用于能在该布局运行的用例。普通模式已校正 Flash 后备范围和镜像边界，历史问题见 [NCR-F0006](verif/records/process/npc_correctness_review/FINDINGS.md)。
+- `tb_main.cpp` 在正常结束后按 [tb_signatures.h](verif/tb_signatures.h) 核对每例预期和实际写入，禁止仅凭 finish 或初始零值放行。`all` 汇总子目标的失败。复测可用独立 `BUILD` 目录。
 - 现有用例（15 个，见 [VERIF_TESTS](verif/docs/VERIF_TESTS.md) §1）：`bug2_csr`(CSR 冒险)、`bug3_div`(除零)、
   `bug4_fencei`(fence.i)、`cache_data`/`cache_region`/`fencei_cache`/`partial_store`/
   `pmem_stress`(缓存路径)、`psram_burst`(PSRAM 32B burst)、`residual_mret`(MEPC 前递)、`mret_status`(MPP/MIE 状态栈)、`inst_misaligned`(目标对齐/mtval/共享trap)、
@@ -249,25 +251,25 @@ make -C npc/verif all                # 遍历 tests/*.S，逐例检查日志
 - 早期 cache 恒旁路已修复（见 §3.1），可在此基础上补充更密的命中/未命中/替换/脏写回/fence.i 序列用例；
 - 将这些并入 `npc/verif`，形成可重复的回归套件。
 
-### 阶段 2：仿真断言与形式化（已有入口，判据待补）
+### 阶段 2：仿真断言与形式化（有界检查和可达性）
 
-`npc/verif/assert/` 有 12 个 .sv 文件，去注释共 58 处 `$error` 调用。源码计数不能代表触发覆盖率。两种断言目标均按单例进程退出码汇总，仍需核验用例签名和清单。整机默认使用 `--noassert`，与此处的裸核断言环境分开。
+`npc/verif/assert/` 有 12 个 .sv 文件，去注释共 62 处 `$error` 调用。源码计数不能代表触发覆盖率。两种断言目标均按单例签名及进程退出码汇总。整机默认使用 `--noassert`，与此处的裸核断言环境分开。
 
 ```bash
 make -C npc/verif assert        # CACHE_CHECK_OFF，关闭 cache 旁路检查
 make -C npc/verif assert-cache  # 包含旁路检查，地址分类见 NCR-F0013
 ```
 
-`make -C npc/verif formal` 调用 Yosys、SymbiYosys、Z3 和 Boolector。**该目标先删除 formal 下已有的输出子目录**，需保留的历史证据应事先另存。四个入口均采用有界模型检查（BMC），通过仅表示给定模型、假设和步数内未发现所查反例。
+`make -C npc/verif formal` 调用 Yosys、SymbiYosys、Z3 和 Boolector。四个入口分别做有界检查和覆盖可达性检查，独立保存本次输出。通过范围仅限当前裁剪、环境约束和深度。
 
 | 任务 | 配置深度 / 求解器 | 实际检查边界 |
 |---|---|---|
-| div | 100 / Z3 | 固定 -5 除零向量，检查结果 valid 时的商和余数 |
+| div | 100 / Boolector | 固定 -5 除零向量，检查结果 valid 时的商和余数 |
 | axiburst | 35 / Z3 | 固定单次读重组，未覆盖完整写通道与任意反压 |
 | icache | 20 / Boolector | 128 B 小实例的受限读透明性，关闭 fence.i |
-| pipeline | 12 / Boolector | 受限整数子集与参考端部分比较，历史另记深度 20。取指 ready 未驱动、首退休和目标寄存器未完整比较，无独立 cover 任务 |
+| pipeline | 12 / Boolector | 取指 ready 已连接，受限子集按有效 WB 事件逐笔核对，包含首退休、目的寄存器与目标错位，另跑 cover。历史深度 20 保留原口径 |
 
-[形式环境核对](verif/records/process/npc_correctness_review/u1/FORMAL_REVIEW.md)记录了现存裁剪产物缺少较新的 MRET、cause 0 和 mtval 更新。采信前须重新配对生产源、裁剪模型、性质、环境与日志并证明关键检查确有触发。`props_dcache.sv` 没有配套 .sby 入口。
+[形式环境核对](verif/records/process/npc_correctness_review/u1/FORMAL_REVIEW.md)记录了旧裁剪产物缺少较新的 MRET、cause 0 和 mtval 更新。采信前须重新配对生产源、裁剪模型、性质、环境与日志并证明关键检查确有触发。`props_dcache.sv` 没有配套 .sby 入口。
 
 ### 阶段 3：接入 UVM 等验证流程（候选）
 

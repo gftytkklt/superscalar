@@ -2,7 +2,7 @@
 
 This profile boots one RV64IMA/Sv39 hart with 128 MiB PMEM, OpenSBI FW_JUMP, Linux 6.1.188 and the static musl/lp64 BusyBox 1.36.1 initramfs. It uses installed tools and existing local sources; it does not install or fetch dependencies. The separate M1-P9 NPC/REF check is described below.
 
-> **2026-12-12 review.** The [M1 handoff](../../records/process/LINUX_M1_NEMU.md#m1-handoff-20261010) records the original P8 boot and P9 REF results. Ten of the eleven P8 manifest entries still match. The current native interpreter has a different SHA-256. See the [software and image review](../../records/process/system_review_20261212/software/README.md) for the comparison, runner limitations and the later scheduler change. Preserve prior evidence before rebuilding in these directories.
+> **2026-12-12 verification.** The [M1 handoff](../../records/process/LINUX_M1_NEMU.md#m1-handoff-20261010) records the original P8 boot and P9 REF results. The current native interpreter differs from the P8 manifest. The [repair checks](../../records/process/system_repairs_20261212/software/README.md) exercised this interpreter with copies of the preserved images, including shell output and PTY cleanup. Preserve prior evidence before rebuilding in these directories.
 
 From the workspace root:
 
@@ -31,7 +31,7 @@ P8 used native RV64 with DEVICE, SERIAL and HAS_TIMER enabled. The `nemu` target
 
 Kernel input defaults to the existing writable `npc/verif/build/linux-kernel/nemu-src/` and P4 `.config`. The build copies the base configuration only when the output configuration is absent. OpenSBI defaults to `$HOME/linux-m0/opensbi`. Make accepts `KERNEL_SRC`, `KERNEL_BASE`, `OPENSBI_SRC`, `CROSS_COMPILE` and `JOBS`. Initramfs uses the existing M0 BusyBox and Linux `usr/gen_init_cpio` (overrides `BUSYBOX` and `GEN_INIT_CPIO`).
 
-**Use the default output paths for this end-to-end recipe.** `run.py` looks for firmware under its own `--out` and uses fixed kernel and DTB paths. It also records fixed kernel and initramfs paths in the evidence manifest, including the original P3 and P4 artifacts. Overriding Make output variables independently can leave the runner reading stale or missing files.
+The `run` target passes `OUT`, `KERNEL_OUT`, `OPENSBI_OUT`, `INITRAMFS_OUT` and `DTB_OUT` to the runner. For a separate automatic test after a custom build, use the same absolute paths with `run.sh --out DIR --kernel-out DIR --opensbi-out DIR --initramfs-out DIR --dtb-out DIR`. The manifest also hashes the preserved P3 archive and P4 Image at their original paths.
 
 P8 outputs are separate from the original P3 archive and P4 Image:
 
@@ -45,9 +45,9 @@ P8 outputs are separate from the original P3 archive and P4 Image:
 
 The P8 kernel config changes were SERIAL_OF_PLATFORM=y and the initramfs path. SMP, FPU and compressed ISA remained disabled. OpenSBI uses rv64ima_zicsr_zifencei/lp64 and disables its optional SERIAL_SEMIHOSTING probe in its own output configuration: that probe uses ebreak, which is the existing NEMU halt ABI. External OpenSBI source is unchanged. The runner checks firmware LOAD ranges including BSS against the 2 MiB reservation before starting.
 
-The automatic runner creates a fresh FIFO, waits for `/ # `, sends `ls /` and an echo marker, then sends `cat /init` and a second marker. It terminates NEMU after the smoke test and removes its FIFO. It refuses to replace an existing FIFO. A successful smoke test leaves guest shutdown untested.
+The automatic runner creates a fresh FIFO and waits for the shell prompt. The shell sends each success marker only when the preceding command succeeds. The first response must contain complete directory names from `ls /`, allowing multiple columns or lines. The second must include the script header from `cat /init`. The runner terminates NEMU and removes its FIFO. Guest shutdown remains untested.
 
-Review the process exit status, `boot.log`, `boot-command.json`, `firmware-loads.txt`, `result.json` and `manifest.json` together. The runner checks echo markers on their own lines but searches the entire log for directory names. The contents of `/init` alone can satisfy that directory check. Confirm an actual listing between the first command and its result marker. `run.py` writes PASS before it copies configurations and hashes the artifacts, so a later failure can leave a misleading PASS file.
+Review the process exit status, `boot.log`, `boot-command.json`, `firmware-loads.txt`, `result.json` and `manifest.json` together. An automatic run invalidates the preceding result and manifest, then publishes PASS after recording the inputs and cleaning up. Use a separate output directory for each concurrent run.
 
 All monitor options precede the firmware IMAGE:
 
@@ -64,15 +64,16 @@ MTIMER mtime is at 0x0200bff8 and mtimecmp at 0x02004000 (8 bytes each, 1 MHz). 
 
 The byte-wide UART at 0xa00003f8 implements the tested 8250 register subset, a 16-byte receive queue and immediate TX. It has no IRQ wire/PLIC; Linux uses its IRQ=0 polling path. FIFO receive timeout reporting is simplified rather than baud-cycle accurate. RX reads a nonblocking file/FIFO and never uses SDB stdin; EOF is idle and FIFO writers can reconnect. Other ISA/TARGET_AM serial code retains its prior implementation.
 
-### Historical P8 verification commands
+### P8 verification commands
 
-The console test uses a real PTY and headless SDL after a native build. **The original host suite has a stale scheduling assertion.** `nemu/tests/m1_p8_fg.c` expects hello on dispatch 2. The current [99:1 scheduler](../../records/process/code_correctness_review/hello-scheduling-20261019/README.md) selects hello on dispatch 100. The host script stops on errors, so this mismatch can prevent the later NDL test from running. Check the current scheduling contract before using the suite as a regression gate.
+The console test uses a real PTY and headless SDL after a native build. The host foreground test checks dispatches 99, 100 and 101 across F2/F3/F1 changes under the current [99:1 scheduler](../../records/process/code_correctness_review/hello-scheduling-20261019/README.md). The smoke regression copies existing inputs into an isolated tree, tests custom paths with the native interpreter, then exercises the output checks using controlled serial responses.
 
 ```sh
 bash nemu/tests/m1_p8_host.sh
 bash nemu/tests/m1_p8_guest.sh
 bash nemu/tests/m1_p8_nodevice.sh
 python3 nemu/tests/m1_p8_loader.py
+python3 nemu/tests/m1_p8_smoke.py
 python3 nemu/tests/m1_p8_console.py --make-run
 bash nemu/tests/m1_p5_priv.sh
 bash nemu/tests/m1_p6_atomic.sh
@@ -97,7 +98,7 @@ this process, skips the tracer commit hook and does not rebuild NPC.
 
 Checks cover immediate loading, exported interfaces, the existing 33-word GPR/PC
 packet with copy-boundary canaries, both ends of five SoC memory domains, actual
-instruction execution and `time=0` without devices. The runner expects 67 UI/UM
+instruction execution, injected interrupt handling and `time=0` without devices. The runner expects 67 UI/UM
 images. With the current skip list it records `ma_data` as SKIP without running
 it and requires DIFF=1 logs for the other 66, seven cpu-tests including the
 existing 32 KiB PSRAM heap `mem-test`, and
@@ -121,7 +122,7 @@ remain M6 work; this check does not establish NPC Linux boot or NPC A support.
 
 ## P8 AM and host checks
 
-The host harnesses link CSR, arbiter, device, nanos scheduler and NDL code with controlled inputs. The original F1/F2/F3 test uses injected AM keyboard events and the old scheduler expectations described above. The NDL harness checks nanos gettimeofday and NDL conversion using controlled AM uptime. The AM `t` observer checks elapsed seconds derived from AM_TIMER_UPTIME. The NEMU AM port reports `has_rtc=false` and returns a fixed calendar value. The No-DEVICE check links CSR/interrupt code and syntax-checks inst/monitor. P9 checks the actual REF shared library separately.
+The host harnesses link CSR, arbiter, device, nanos scheduler and NDL code with controlled inputs. The F1/F2/F3 test injects AM keyboard events and checks foreground selection, the background dispatch and saved contexts. The NDL harness checks nanos gettimeofday and NDL conversion using controlled AM uptime. The AM `t` observer checks elapsed seconds derived from AM_TIMER_UPTIME. The NEMU AM port reports `has_rtc=false` and returns a fixed calendar value. The No-DEVICE check links CSR/interrupt code and syntax-checks inst/monitor. P9 checks the actual REF shared library separately.
 
 For the AM observer, export the workspace AM_HOME/NAVY_HOME/NEMU_HOME, use `CCACHE_DISABLE=1`, and build images without `run`:
 

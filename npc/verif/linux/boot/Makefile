@@ -9,6 +9,12 @@ OPENSBI_SRC ?= $(HOME)/linux-m0/opensbi
 OPENSBI_OUT ?= $(OUT)/opensbi
 CROSS_COMPILE ?= riscv64-linux-gnu-
 INITRAMFS_OUT ?= $(ROOT)/npc/verif/build/linux-initramfs/nemu-p8
+DTB_OUT ?= $(ROOT)/npc/verif/build/linux-dtb/nemu
+# Pass the same paths to submakes (which change directory) and the runner.
+override INITRAMFS_OUT := $(abspath $(INITRAMFS_OUT))
+override KERNEL_OUT := $(abspath $(KERNEL_OUT))
+override OPENSBI_OUT := $(abspath $(OPENSBI_OUT))
+override DTB_OUT := $(abspath $(DTB_OUT))
 JOBS ?= 8
 export CCACHE_DISABLE := 1
 .PHONY: all kernel firmware dtb initramfs
@@ -29,7 +35,7 @@ firmware:
 		PLATFORM_RISCV_XLEN=64 PLATFORM_RISCV_ISA=rv64ima_zicsr_zifencei PLATFORM_RISCV_ABI=lp64 \
 		FW_TEXT_START=0x80000000 FW_JUMP_ADDR=0x80200000 FW_JUMP_FDT_ADDR=0x82200000 -j$(JOBS)
 dtb:
-	$(MAKE) -C ../dtb TARGET=nemu
+	$(MAKE) -C ../dtb TARGET=nemu OUT=$(DTB_OUT)
 
 # Same build -> image -> execution convention as the AM application Makefiles.
 # This directory currently supplies only the NEMU native RV64 platform profile.
@@ -45,4 +51,5 @@ nemu: check-arch
 	 { echo 'NEMU must already be configured for native RV64 with DEVICE/SERIAL' >&2; exit 1; }
 	$(MAKE) -C $(ROOT)/nemu -o compile_git app
 run: image nemu
-	bash ./run.sh --interactive --out=$(OUT)
+	bash ./run.sh --interactive --out=$(OUT) --kernel-out=$(KERNEL_OUT) \
+		--opensbi-out=$(OPENSBI_OUT) --initramfs-out=$(INITRAMFS_OUT) --dtb-out=$(DTB_OUT)

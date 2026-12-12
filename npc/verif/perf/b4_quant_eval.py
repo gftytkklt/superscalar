@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 # ============================================================================
-# B4-Q1 量化评估 v2：精确重建"动态退休序列 + 气泡位置"，统计类别/分支细分/RAW 距离。
-#   - 取指流（CACHESIM_TRACE，取指握手口径，F=1,732,607）与
-#     退休流（同一程序早期导出的 retire 口径 trace，F=1,352,016）做**双指针对齐**：
-#     取指流中与退休流当前项不匹配的记录 = 该拍被冲刷的取指（气泡），位置精确。
-#   - 无需启发式；残余误差仅首尾 ±1。
+# B4-Q1：同次执行的取指握手与 WB 事件按 PC 贪心对齐。
+# 只有 PC 的记录无法区分同址重复、陷入、冲刷与尾部在途。归因及 RAW 停顿均为模型估算。
 # 用法：
 #   python3 b4_quant_eval.py --trace /tmp/mb_pe2.trace --retire-trace /tmp/mb_pe.trace \
 #       --objdump am-kernels/benchmarks/microbench/build/microbench-riscv64-npc.txt [--out tmp/b4_q1]
@@ -14,6 +11,7 @@ import os
 import re
 import sys
 from collections import Counter
+from trace_reader import records
 
 REG = re.compile(r"^(x\d+|zero|ra|sp|gp|tp|t[0-6]|s\d+|a\d+)$")
 
@@ -24,7 +22,7 @@ IMM = {"addi","andi","ori","xori","slti","sltiu","slli","srli","srai","addiw","s
        "srliw","sraiw"}
 LOADS = {"lb","lh","lw","ld","lbu","lhu","lwu"}
 STORES = {"sb","sh","sw","sd"}
-BR = {"beq","bne","blt","bge","bltu","bgeu"}
+BR = {"bgt","ble","bgtu","bleu","beq","bne","blt","bge","bltu","bgeu"}
 BRZ = {"beqz","bnez","blez","bgez","bltz","bgtz"}
 CSR = {"csrrw","csrrs","csrrc","csrrwi","csrrsi","csrrci","ecall","ebreak","mret","fence.i",
        "csrr","csrw","csrs","csrc","fence"}
@@ -32,13 +30,13 @@ CSR = {"csrrw","csrrs","csrrc","csrrwi","csrrsi","csrrci","ecall","ebreak","mret
 
 def parse_objdump(path):
     instr = {}
-    pat = re.compile(r"^\s*([0-9a-f]+):\s+[0-9a-f ]+\s+(\S+)\s*(.*)$")
+    pat = re.compile(r"^\s*([0-9a-f]+):\s+[0-9a-f]{8}\s+(\S+)\s*(.*)$")
     for ln in open(path, encoding="utf-8", errors="ignore"):
         m = pat.match(ln)
         if m:
             instr[int(m.group(1), 16)] = {"mn": m.group(2), "ops": m.group(3).strip()}
     for pc, it in instr.items():
-        mn, ops = it["mn"], it["ops"]
+        mn, ops = it["mn"], it["ops"].split("#")[0].strip()
         parts = [p.strip() for p in ops.split(",")] if ops else []
         rd, srcs, kind, target = None, [], "compute", None
 
@@ -108,32 +106,60 @@ def parse_objdump(path):
     return instr
 
 
-def load_f(path, maxn=0):
+def load_f(path, maxn=0, wb=False):
     out = []
-    for ln in open(path):
-        if ln[0] == "F":
-            out.append(int(ln[2:], 16))
+    for kind, addr in records(path):
+        if kind == "F":
+            out.append(addr)
             if maxn and len(out) >= maxn:
                 break
+        elif wb:
+            raise SystemExit(f"{path} 需要独立的 RETIRE_TRACE，发现 {kind}")
+    if not out:
+        raise SystemExit(f"{path} 缺少 F 记录")
     return out
+
+
+def paired_streams(args, instr, maxn=0):
+    if os.path.samefile(args.trace, args.retire_trace):
+        raise SystemExit("取指与 WB 需要两个独立的文件")
+    ret = load_f(args.retire_trace, maxn, wb=True)
+    for pc in set(ret):
+        if pc not in instr:
+            raise SystemExit(f"objdump 缺少 WB PC 0x{pc:08x} 的 32 位指令")
+    fetch = []
+    matched = 0
+    for kind, pc in records(args.trace):
+        if kind != "F":
+            continue
+        fetch.append(pc)
+        if matched < len(ret) and ret[matched] == pc:
+            matched += 1
+            if matched == maxn:
+                break
+    if matched != len(ret):
+        raise SystemExit(f"取指与 WB 对齐失败，匹配 {matched}/{len(ret)}")
+    return fetch, ret
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--trace", required=True, help="取指握手口径 trace")
-    ap.add_argument("--retire-trace", required=False, help="退休口径 trace（同程序早期导出）")
+    ap.add_argument("--retire-trace", required=False, help="同次仿真的 RETIRE_TRACE（有效 WB 事件）")
     ap.add_argument("--objdump", required=True)
     ap.add_argument("--out", default="tmp/b4_q1")
-    ap.add_argument("--max", type=int, default=0)
+    ap.add_argument("--max", type=int, default=0, help="限制 WB 数，无 WB 流时限制取指数")
     args = ap.parse_args()
 
     instr = parse_objdump(args.objdump)
-    fetch = load_f(args.trace, args.max)
+    if args.max < 0:
+        ap.error("--max 应非负")
     lines = [f"# fetch={args.trace} retire={args.retire_trace} objdump={args.objdump}"]
 
     if args.retire_trace:
-        ret = load_f(args.retire_trace, args.max)
-        # 双指针对齐：匹配=真实退休指令；不匹配=气泡（记录前一条真实指令的类型）
+        fetch, ret = paired_streams(args, instr, args.max)
+        lines.append("# PC 贪心对齐，未匹配槽含在途或冲刷，同址事件位置不唯一。")
+        # 估算未匹配槽位置，记录前一个匹配的 WB 类型
         i, bubbles, real = 0, Counter(), []
         bubble_after = Counter()
         unknown = 0
@@ -152,11 +178,12 @@ def main():
                 if pc not in instr:
                     unknown += 1
         lines.append(f"# align: fetch={len(fetch):,} retire={len(ret):,} matched={i:,} "
-                     f"bubbles={bubbles['total']:,} unknown_bubble_pc={unknown}")
-        lines.append(f"# bubble attribution (by preceding real instr): "
+                     f"unmatched={bubbles['total']:,} unknown_unmatched_pc={unknown}")
+        lines.append(f"# unmatched slots (by preceding WB): "
                      + " ".join(f"{k}={v:,}" for k, v in sorted(bubble_after.items())))
         dyn = real
     else:
+        fetch = load_f(args.trace, args.max)
         # 旧启发式（无退休流时）：仅用于对照
         out, bubbles = [], 0
         for pc in fetch:
@@ -172,6 +199,8 @@ def main():
         lines.append(f"# heuristic: fetch={len(fetch):,} cleaned={len(out):,} bubbles={bubbles:,}")
         dyn = out
 
+    if not dyn:
+        ap.error("无可解码指令")
     lines.append("")
     cls, brk = Counter(), Counter()
     for pc in dyn:
@@ -179,9 +208,6 @@ def main():
         cls[k] += 1
         if k in ("branch", "jal", "jalr"):
             brk[k] += 1
-        if k == "branch":
-            # taken = 下一条动态指令 != pc+4
-            pass
     lines.append("| kind | dynamic | % |")
     lines.append("|---|---|---|")
     tot = sum(cls.values())
@@ -199,13 +225,17 @@ def main():
         if it and it["kind"] in ("branch", "jal", "jalr"):
             nxt = dyn[idx + 1] if idx + 1 < len(dyn) else None
             if it["kind"] == "branch":
-                taken["taken" if nxt != pc + 4 else "not_taken"] += 1
+                fall = (pc + 4) & 0xffffffff
+                if nxt is None or it["target"] in (None, fall) or nxt not in (fall, it["target"]):
+                    taken["unknown"] += 1
+                else:
+                    taken["taken" if nxt != fall else "not_taken"] += 1
             else:
                 taken[it["kind"]] += 1
     lines.append("")
     lines.append("| branch outcome | count |")
     lines.append("|---|---|")
-    for k in ("taken", "not_taken", "jal", "jalr"):
+    for k in ("taken", "not_taken", "unknown", "jal", "jalr"):
         lines.append(f"| {k} | {taken[k]:,} |")
 
     # RAW：按"流水槽位"距离（取指流中气泡占槽）；用取指流 + 气泡标记构造槽序列
@@ -236,7 +266,7 @@ def main():
             if prod_pc is None or prod_pc not in instr:
                 continue
             prod = instr[prod_pc]
-            if prod["rd"] and prod["rd"] != "x0" and prod["rd"] in cons["srcs"]:
+            if prod["rd"] and prod["rd"] not in ("x0", "zero") and prod["rd"] in cons["srcs"]:
                 raw[d] += 1
                 if d == 1 and prod["kind"] == "mem":
                     raw_load1 += 1

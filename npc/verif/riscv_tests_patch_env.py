@@ -104,47 +104,92 @@ NEW_HARTID = """        csrw mepc, t0;                                          
         RVTEST_GET_HARTID;                                              \\
         mret;                                                           \\"""
 
-# NEMU（本题的 REF/原生解释器）未实现 fence（funct3=000），仅 fence.i；
+# 沿用原套件的单 hart 结束约定，结束宏不用于测试内存序。
 # PASS/FAIL 宏开头的 fence 统一改为 RVTEST_FENCE（适配目标为空）。
 OLD_PASS = """#define RVTEST_PASS                                                     \\
-        fence;                                                          \\"""
+        fence;                                                          \\
+        li TESTNUM, 1;                                                  \\
+        li a7, 93;                                                      \\
+        li a0, 0;                                                       \\
+        ecall"""
 
 NEW_PASS = """#define RVTEST_PASS                                                     \\
-        RVTEST_FENCE;                                                   \\"""
+        RVTEST_FENCE;                                                   \\
+        li TESTNUM, 1;                                                  \\
+        li a7, 93;                                                      \\
+        li a0, 0;                                                       \\
+        ecall"""
 
 OLD_FAIL = """#define RVTEST_FAIL                                                     \\
-        fence;                                                          \\"""
+        fence;                                                          \\
+1:      beqz TESTNUM, 1b;                                               \\
+        sll TESTNUM, TESTNUM, 1;                                        \\
+        or TESTNUM, TESTNUM, 1;                                         \\
+        li a7, 93;                                                      \\
+        addi a0, TESTNUM, 0;                                            \\
+        ecall"""
 
 NEW_FAIL = """#define RVTEST_FAIL                                                     \\
-        RVTEST_FENCE;                                                   \\"""
+        RVTEST_FENCE;                                                   \\
+1:      beqz TESTNUM, 1b;                                               \\
+        sll TESTNUM, TESTNUM, 1;                                        \\
+        or TESTNUM, TESTNUM, 1;                                         \\
+        li a7, 93;                                                      \\
+        addi a0, TESTNUM, 0;                                            \\
+        ecall"""
 
 OLD_MSTATUS = """1:      csrwi mstatus, 0;                                               \\"""
 
 NEW_MSTATUS = """1:      RVTEST_MSTATUS_INIT;                                            \\"""
 
 
+# Upstream treats a different XLEN as a reason to pass without running the test.
+# Here RV64 is required. Preserve the size and ecall ABI of the original path.
+XLEN_CHECK = """#ifdef RVTEST_ADAPTED
+#if __riscv_xlen != 64
+#error This suite requires RV64
+#endif
+#undef CHECK_XLEN
+#define CHECK_XLEN li a0, 1; slli a0, a0, 31; bgez a0, 1f; li TESTNUM, 1; li a7, 93; li a0, 1; ecall; 1:
+#endif
+"""
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else "."
     path = os.path.join(root, "env/p/riscv_test.h")
     src = open(path, encoding="utf-8").read()
+    replacements = [
+        ("trap", OLD_TRAP, NEW_TRAP), ("reset_vector", OLD_RESET, NEW_RESET),
+        ("mhartid", OLD_HARTID, NEW_HARTID), ("RVTEST_PASS", OLD_PASS, NEW_PASS),
+        ("RVTEST_FAIL", OLD_FAIL, NEW_FAIL), ("mstatus", OLD_MSTATUS, NEW_MSTATUS),
+    ]
+    # A stray marker must not make a partially patched environment look valid.
+    if src.count(ANCHOR) != 1:
+        sys.exit(f"[patch_env] expected one code anchor in {path}")
     if MARK in src:
-        print(f"[patch_env] 已是适配版本，跳过：{path}")
+        if src.count(MARK) != 1 or src.count(ADAPTED_BLOCK + NPC_INIT + ANCHOR) != 1:
+            sys.exit(f"[patch_env] incomplete initialization in {path}")
+        for name, old, new in replacements:
+            if src.count(new) != 1 or old in src:
+                sys.exit(f"[patch_env] incomplete adaptation: {name} in {path}")
+        if src.count(XLEN_CHECK) == 1 and XLEN_CHECK + ADAPTED_BLOCK in src:
+            return 0
+        if "#undef CHECK_XLEN" in src:
+            sys.exit(f"[patch_env] unexpected XLEN override in {path}")
+        src = src.replace(ADAPTED_BLOCK, XLEN_CHECK + ADAPTED_BLOCK, 1)
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write(src)
         return 0
-    for name, old in (("RVTEST_CODE_BEGIN", ANCHOR), ("trap", OLD_TRAP),
-                      ("reset_vector", OLD_RESET), ("mhartid", OLD_HARTID),
-                      ("RVTEST_PASS", OLD_PASS), ("RVTEST_FAIL", OLD_FAIL),
-                      ("mstatus", OLD_MSTATUS)):
-        if src.count(old) != 1:
-            print(f"[patch_env] 未找到唯一匹配点（{name}，count={src.count(old)}）：{path}")
-            return 1
-    src = src.replace(ANCHOR, ADAPTED_BLOCK + NPC_INIT + ANCHOR, 1)
-    src = src.replace(OLD_TRAP, NEW_TRAP, 1)
-    src = src.replace(OLD_RESET, NEW_RESET, 1)
-    src = src.replace(OLD_HARTID, NEW_HARTID, 1)
-    src = src.replace(OLD_PASS, NEW_PASS, 1)
-    src = src.replace(OLD_FAIL, NEW_FAIL, 1)
-    src = src.replace(OLD_MSTATUS, NEW_MSTATUS, 1)
-    open(path, "w", encoding="utf-8").write(src)
+    if "RVTEST_ADAPTED" in src or "RVTEST_NPC_INIT" in src:
+        sys.exit(f"[patch_env] unexpected partial adaptation in {path}")
+    for name, old, new in replacements:
+        if src.count(old) != 1 or new in src:
+            sys.exit(f"[patch_env] expected one original {name} in {path}")
+        src = src.replace(old, new, 1)
+    src = src.replace(ANCHOR, XLEN_CHECK + ADAPTED_BLOCK + NPC_INIT + ANCHOR, 1)
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write(src)
     print(f"[patch_env] 已适配：{path}")
     return 0
 

@@ -1,87 +1,63 @@
 #include <memory.h>
-uint8_t *mrom = NULL;
-uint8_t *flash = NULL;
+#include <cstdio>
+#include <cstdlib>
 
-// addr begin from 0
-void flash_read(int32_t addr, int32_t *data) { 
-  // printf("flash addr: %x\n", addr);
-  // uint32_t index = (addr-FLASH_BASE)&0xfffffffc;
-  uint32_t index = addr;
-  // printf("addr = %x, index = %x\n", addr, index);
-  // *data = *((uint32_t*)&flash[index]); 
-  *data = ((uint32_t)flash[index]) |
-          ((uint32_t)flash[index + 1] << 8) |
-          ((uint32_t)flash[index + 2] << 16) |
-          ((uint32_t)flash[index + 3] << 24);
+// Match the REF's initially zeroed flash tail and unprogrammed MROM.
+static uint8_t flash_storage[FLSAH_SIZE];
+static uint8_t mrom_storage[MROM_SIZE];
+uint8_t *flash = flash_storage;
+uint8_t *mrom = mrom_storage;
+
+static int32_t read_word(const uint8_t *bytes, uint32_t index, uint32_t capacity) {
+  if (index > capacity - 4) {
+    fprintf(stderr, "DPI memory read outside backing store: offset=0x%x size=0x%x\n",
+            index, capacity);
+    exit(2);
+  }
+  return ((uint32_t)bytes[index]) |
+         ((uint32_t)bytes[index + 1] << 8) |
+         ((uint32_t)bytes[index + 2] << 16) |
+         ((uint32_t)bytes[index + 3] << 24);
 }
+
+void flash_read(int32_t addr, int32_t *data) {
+  // SPI gives a byte offset, not a CPU physical address.
+  *data = read_word(flash, (uint32_t)addr, FLSAH_SIZE);
+}
+
 void mrom_read(int32_t addr, int32_t *data) {
-  // printf("mrom addr: %x\n", addr);
-  uint32_t index = (addr-MROM_BASE)&0xfffffffc;
-  *data = *((uint32_t*)&mrom[index]);
+  const uint32_t index = ((uint32_t)addr - MROM_BASE) & ~3u;
+  *data = read_word(mrom, index, MROM_SIZE);
 }
 
-void load_proc(char *path, void *dest, uint64_t capacity){
-  if(path == NULL){
-    printf("no program provided\n");
-    return;
+bool load_proc(char *path, void *dest, uint64_t capacity) {
+  if (!path || !*path) {
+    fprintf(stderr, "no program provided\n");
+    return false;
   }
   FILE *fp = fopen(path, "rb");
-  if(fp == NULL){
-    printf("cannot open %s\n", path);
-    return;
+  if (!fp) {
+    perror(path);
+    return false;
   }
-  fseek(fp, 0, SEEK_END);
-  uint64_t size = ftell(fp);
-  if(size > capacity){
-    printf("size %ld of program is too large!\n", size);
-    return;
+  long size = fseek(fp, 0, SEEK_END) == 0 ? ftell(fp) : -1;
+  bool ok = size > 0 && (uint64_t)size <= capacity &&
+            fseek(fp, 0, SEEK_SET) == 0 &&
+            fread(dest, 1, (size_t)size, fp) == (size_t)size &&
+            fgetc(fp) == EOF && !ferror(fp);
+  if (fclose(fp) != 0 || !ok) {
+    fprintf(stderr, "invalid or incomplete image: %s (size=%ld, capacity=%zu)\n",
+            path, size, (size_t)capacity);
+    return false;
   }
+  memset((uint8_t *)dest + size, 0, capacity - size);
   printf("The image is %s, size = %ld\n", path, size);
-  fseek(fp, 0, SEEK_SET);
-  //int ret = fread(guest_to_host(RESET_VECTOR), size, 1, fp);
-  int ret = fread(dest, size, 1, fp);
-  assert(ret == 1);
-  fclose(fp);
-}
-void init_mrom(char *path){
-  mrom = (uint8_t*)malloc(MROM_SIZE);
-  load_proc(path, mrom, MROM_SIZE);
-}
-void init_flash(char *path){
-  flash = (uint8_t*)malloc(FLSAH_SIZE);
-  load_proc(path, flash, FLSAH_SIZE);
+  return true;
 }
 
-void init_memory(char *path, int type){
-  if(type == FLASH){
-    init_flash(path);
-  }
-  else if(type == MROM){
-    init_mrom(path);
-  }
-  else{
-    printf("unknown memory type\n");
-  }
+bool init_memory(char *path, int type) {
+  if (type == FLASH) return load_proc(path, flash, FLSAH_SIZE);
+  if (type == MROM) return load_proc(path, mrom, MROM_SIZE);
+  fprintf(stderr, "unknown memory type\n");
+  return false;
 }
-
-
-// some deprecated functions
-    // init_mrom(img_path);
-    // uint32_t data = 0;
-    // printf("flash ref data: \n");
-    // for(uint32_t addr = 0; addr < 0 + 0x100; addr += 4){
-    //   flash_read(addr, &data);
-    //   printf("addr: %x, data: 0x%08x\n", addr, data);
-    // }
-    // printf("flash ref data end\n");
-    // return 0;
-    // test data
-    // uint32_t start = 0x200000f9;
-    // uint32_t end = 0x20000219;
-    // uint32_t data;
-    // for(uint32_t i = start; i<end; i = i+4){
-    //   mrom_read(i, &data);
-    //   printf("addr %x, data %x\n", i, data);
-    // }
-    // return 0;
-    // test end

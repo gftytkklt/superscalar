@@ -5,12 +5,12 @@
 //   REF = 本文件内的受限指令子集**单周期执行器**（RV64I：ALU/U/B/J/LOAD/STORE）
 //
 //   验证思路（讲义）：
-//     - 指令流由自由输入 `xin` 提供（BMC 遍历各种指令与周期组合）；
+//     - 指令流由固定的任意初始化 imem 提供（BMC 遍历各种指令与周期组合）；
 //     - DUT 退休（difftest_valid）时，把该指令喂给 REF 执行，并对比：
 //         ① REF 预测的下一条退休 PC == DUT 的退休 PC；
 //         ② 写 GPR 时，DUT 写值（wr_data）== REF 计算值；
 //         ③ 写使能存在性一致（DUT reg_wen == REF 语义是否写回）。
-//     - load 数据由地址纯函数 memfn 提供（DUT/REF 同源），store 不比对（讲义）；
+//     - load 数据由地址纯函数 memfn 提供，store 对齐退休检查地址、字节选通与有效数据；
 //     - 约束：assume 指令合法（子集内）+ 访存 8B 对齐 + 无中断；复位后 GPR 初值一致（RTL 已复位清零）。
 //
 //   状态空间控制：不含 cache/外设；存储器为组合函数 + 固定 1 拍响应（无数组状态）。
@@ -22,7 +22,7 @@ module pipeline_equiv (
   reg [3:0] rstst;
   initial rstst = 4'd0;
   always @(posedge clk) if (rstst != 4'd15) rstst <= rstst + 4'd1;
-  wire rst = (rstst < 4'd8);
+  wire rst = (rstst < 4'd2);
 
   // ---------------- DUT ----------------
   wire [31:0] O_pc;
@@ -40,7 +40,21 @@ module pipeline_equiv (
   function [63:0] memfn(input [31:0] a);
     memfn = {a ^ 32'h5A5A5A5A, {a[15:0], a[31:16]} ^ 32'h12345678};
   endfunction
-  wire [63:0] rd_data = memfn(O_mem_addr);
+  reg [31:0] request_addr;
+  reg [63:0] store_data;
+  reg [7:0] store_mask;
+  reg load_wb, store_wb;
+  // 本夹具 always-ready，固定一拍响应，再过一拍退休。
+  always @(posedge clk) begin
+    load_wb <= !rst && rd_pend;
+    store_wb <= !rst && wr_pend;
+    if (O_mem_rd_en || O_mem_wen) begin
+      request_addr <= O_mem_addr;
+      store_data <= O_mem_wr_data;
+      store_mask <= O_mem_wr_strb;
+    end
+  end
+  wire [63:0] rd_data = memfn(request_addr);
   wire        rd_vld  = rd_pend;
 
   // formal-only probe 输出（由 trim_rtl.py 注入 cpu_core）
@@ -66,11 +80,11 @@ module pipeline_equiv (
   wire        p_opcv;
 
   // ---------------- 指令供给模型（按 PC 索引的指令存储） ----------------
-  // 64 项自由初始化指令存储：**按 IF 当前取指 PC（cpu_core 内部 current_pc = pc_e.O_pc）
-  // 索引**，不能用 cpu_core 输出端口 O_pc——该端口是 `assign O_pc = dnpc;`（下一条 PC），
-  // 用它索引会把"下一条指令"喂给当前取指（PC/指令错位一拍的假反例）。
-  // 时序：与真实 icache 命中一致 —— 请求握手后**下一拍**给出 1 拍 I_inst_valid
-  // （不能恒置 1：停顿期间同一指令会被重复接受，造成"同指令执行两次"的假反例）。
+  // 一次取指接受只产生一次响应，DUT 和供给模型共用 ready。
+  wire I_pc_ready = 1'b1;
+  wire        p_trap;
+  wire [63:0] p_cause;
+  wire [31:0] p_tval;
   reg [31:0] imem [0:63];
   reg [31:0] req_pc_q;
   reg        inst_vld_q;
@@ -87,7 +101,7 @@ module pipeline_equiv (
 
   ysyx_22040750_cpu_core dut (
     .I_sys_clk(clk), .I_rst(rst), .I_mtip(1'b0),
-    .I_inst(fetch_inst), .I_inst_valid(inst_vld_q), .I_pc_ready(1'b1), .I_mem_ready(1'b1),
+    .I_inst(fetch_inst), .I_inst_valid(inst_vld_q), .I_pc_ready(I_pc_ready), .I_mem_ready(1'b1),
     .O_pc(O_pc), .O_pc_valid(O_pc_valid),
     .O_mem_addr(O_mem_addr), .O_mem_rd_en(O_mem_rd_en), .O_mem_wen(O_mem_wen),
     .I_mem_rd_data(rd_data), .I_mem_rd_data_valid(rd_vld), .I_mem_wr_data_valid(wr_pend),
@@ -95,6 +109,7 @@ module pipeline_equiv (
     .O_inst_fencei(O_inst_fencei), .O_mem_fencei(O_mem_fencei),
     // formal-only probes（由 trim_rtl.py 注入；yosys 不支持层次引用）
     .PROBE_MEM_WB_pc(p_wb_pc), .PROBE_MEM_WB_inst(p_wb_inst),
+    .PROBE_trap(p_trap), .PROBE_cause(p_cause), .PROBE_tval(p_tval),
     .PROBE_difftest_valid(p_wb_v), .PROBE_MEM_WB_reg_wen(p_wb_wen),
     .PROBE_MEM_WB_rd_addr(p_wb_rd), .PROBE_wr_data(p_wr_data),
     .PROBE_EX_MEM_mem_rd_en(p_rd_en), .PROBE_EX_MEM_mem_wr_en(p_wr_en),
@@ -131,7 +146,7 @@ module pipeline_equiv (
   wire [63:0] wb_res = p_wr_data;
   // REF 以"取指存储内容"为执行指令（不依赖 debug 端口 MEM_WB_inst 的一致性）
   wire [31:0] wb_instr = imem[wb_pc[7:2]];
-  wire [31:0] dbg_ref_pc = ref_pc;   // 诊断用（cover 保活）
+
 
   // ---------------- 指令字段（以取指存储为准） ----------------
   wire [6:0] op = wb_instr[6:0];
@@ -144,7 +159,7 @@ module pipeline_equiv (
   // ---------------- REF 状态（复位清零，与 DUT GPR 初值一致） ----------------
   reg [63:0] ref_regs[31:0];
   reg [31:0] ref_pc;
-  reg        ref_valid;
+
   integer k;
   wire [63:0] rv1 = ref_regs[rs1];
   wire [63:0] rv2 = ref_regs[rs2];
@@ -155,7 +170,7 @@ module pipeline_equiv (
 
   // 算术右移（显式符号填充；避免 yosys 前端对 $signed >>> 的处理差异）
   function [63:0] asr(input [63:0] x, input [5:0] sh);
-    asr = (sh == 6'd0) ? x : ((x >> sh) | ({64{x[63]}} << (6'd64 - sh)));
+    asr = (sh == 6'd0) ? x : ((x >> sh) | ({64{x[63]}} << (7'd64 - sh)));
   endfunction
 
   // 立即数
@@ -209,6 +224,10 @@ module pipeline_equiv (
   wire signed [63:0] s2 = $signed(rv2);
   wire [63:0] addr_ld = rv1 + imm_i;
   wire [63:0] addr_st = rv1 + imm_s;
+  wire [7:0] ref_mask = (f3 == 0) ? 8'h01 : (f3 == 1) ? 8'h03 :
+                        (f3 == 2) ? 8'h0f : 8'hff;
+  wire [63:0] ref_bits = (f3 == 0) ? 64'hff : (f3 == 1) ? 64'hffff :
+                         (f3 == 2) ? 64'hffffffff : ~64'b0;
   wire [63:0] ld64 = memfn(addr_ld[31:0]);
 
   // load 取数（假设 8B 对齐：memfn 低字节对应最低地址）
@@ -266,7 +285,7 @@ module pipeline_equiv (
                     ref_next = wb_pc + imm_j[31:0]; end
       7'h67: begin ref_res = {32'd0, wb_pc} + 64'd4; ref_wen = 1'b1;
                     ref_next = (rv1 + imm_i) & 64'hFFFF_FFFE; end
-      7'h23: ;                                            // store：不比对
+      7'h23: ;                                            // store：由退休检查器单独核对
       default: ;
     endcase
     if (rd == 5'd0) ref_wen = 1'b0;                        // x0 不写
@@ -282,69 +301,52 @@ module pipeline_equiv (
   end
 
   // ---------------- 断言与 REF 推进 ----------------
-  // 注意：difftest_valid 是**保持电平**（MEM_WB 无输出握手，停顿时保持），
-  // 不是每拍脉冲；必须按"退休指令变化"沿触发，否则同一指令会被重复执行。
-  reg [31:0] prev_pc, prev_ins;
-  reg        prev_v;
-  wire wb_new = wb_v && (!prev_v || wb_pc != prev_pc || wb_instr != prev_ins);
+  // WB 无背压，每个有效的非气泡拍各提交一次，连续相同 PC 也不能去重。
+  // 当前子集不写 mtvec，其复位值为 0。仅 taken 目标会参与 IALIGN=32 检查。
+  wire misaligned = ref_next[1];
+  reg [4:0] cov_cnt;
+  reg prev_valid;
+  reg [31:0] prev_pc;
   always @(posedge clk) begin
     if (rst) begin
       for (k = 0; k < 32; k = k + 1) ref_regs[k] <= 64'd0;
-      ref_pc <= 32'h2FFFFFFC;
-      ref_valid <= 1'b0;
-      prev_v <= 1'b0;
-      prev_pc <= 32'd0;
-      prev_ins <= 32'd0;
+      ref_pc <= 32'h30000000;
+      cov_cnt <= 0;
+      prev_valid <= 0;
+      prev_pc <= 0;
     end else begin
-      prev_v <= wb_v;
-      prev_pc <= wb_pc;
-      prev_ins <= wb_instr;
-      if (wb_new) begin
-        assert (wb_ins == wb_instr);   // debug 端口 MEM_WB_inst 必须与取指存储一致
-        if (ref_valid) begin
-          assert (ref_pc == wb_pc);
-          assert (wb_wen == ref_wen);
-          if (ref_wen) assert (wb_res == ref_res);
+      prev_valid <= wb_v;
+      assert (load_wb == (wb_v && op == 7'h03));
+      assert (store_wb == (wb_v && op == 7'h23));
+      if (load_wb) assert (request_addr == addr_ld[31:0]);
+      if (store_wb) begin
+        assert (request_addr == addr_st[31:0]);
+        assert (store_mask == ref_mask);
+        assert ((store_data & ref_bits) == (rv2 & ref_bits));
+      end
+      if (wb_v) begin
+        prev_pc <= wb_pc;
+        assert (wb_ins == wb_instr);
+        assert (ref_pc == wb_pc);
+        assert (p_trap == misaligned);
+        assert (wb_wen == (ref_wen && !misaligned));
+        if (misaligned) begin
+          assert (p_cause == 0 && p_tval == ref_next);
+        end else if (ref_wen) begin
+          assert (wb_rd == rd);
+          assert (wb_res == ref_res);
+          ref_regs[rd] <= ref_res;
         end
-        ref_valid <= 1'b1;
-        ref_pc    <= ref_next;
-        if (ref_wen) ref_regs[rd] <= ref_res;
+        ref_pc <= misaligned ? 32'd0 : ref_next;
+        if (cov_cnt != 31) cov_cnt <= cov_cnt + 1;
+        cover (cov_cnt == 0 && wb_wen);
+        cover (cov_cnt >= 2);
+        cover (prev_valid);
+        cover (cov_cnt != 0 && prev_pc == wb_pc);
+        cover (misaligned);
+        cover (store_wb);
+        cover (load_wb);
       end
     end
-  end
-
-  // [t4] MEM_WB 保持期间写数据必须稳定（GPR 写使能=电平，若 wr_data 变化会重复写坏寄存器）
-  reg [63:0] prev_wr_q;
-  reg [31:0] prev_pc_q, prev_ins_q;
-  reg        prev_v_q;
-  always @(posedge clk) begin
-    if (rst) begin
-      prev_v_q <= 1'b0; prev_pc_q <= 32'd0; prev_ins_q <= 32'd0; prev_wr_q <= 64'd0;
-    end else begin
-      if (prev_v_q && wb_v && wb_pc == prev_pc_q && wb_instr == prev_ins_q)
-        assert (wb_res == prev_wr_q);
-      prev_v_q <= wb_v; prev_pc_q <= wb_pc; prev_ins_q <= wb_instr; prev_wr_q <= wb_res;
-    end
-  end
-
-  // cover：流水线确实退休够指令（非空泛）
-  reg [4:0] cov_cnt;
-  always @(posedge clk) begin
-    if (rst) cov_cnt <= 5'd0;
-    else if (wb_new && cov_cnt != 5'd31) cov_cnt <= cov_cnt + 5'd1;
-  end
-  always @(posedge clk) if (cov_cnt == 5'd20) cover (1'b1);
-  // 保活探针（cover 引用使 yosys 不裁掉这些观测信号；不影响 bmc 断言）
-  always @(posedge clk) begin
-    cover (p_regin == 2'b01);
-    cover (p_memin != p_aluout);
-    cover (p_rs1f != p_rs1);
-    cover (p_exm_alu != p_aluout);
-    cover (p_idex_v != p_exm_v);
-    cover (p_exm_sel != p_regin);
-    cover (dbg_ref_pc == wb_pc);   // 保活 REF 内部 PC 观测（诊断用）
-    cover (p_ifid_v && p_ifid_a);      // IF_ID 有效且被下游接受
-    cover (p_idex_iv && p_ifid_a);     // 同拍 IF_ID 允许 + ID_EX 输入有效（潜在重复接受窗口）
-    cover (!p_idex_a && p_exm_a);      // ID_EX 停顿但 EX_MEM 可接受（重复锁存窗口）
   end
 endmodule

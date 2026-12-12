@@ -12,15 +12,11 @@
 #         --objdump <microbench.txt> [--out tmp/b4_opt05]
 # ============================================================================
 import argparse
-import importlib.util
+import b4_quant_eval as b4q1
+from trace_reader import records
 import os
 import sys
 from collections import Counter, defaultdict
-
-spec = importlib.util.spec_from_file_location(
-    "b4q1", os.path.join(os.path.dirname(__file__), "b4_quant_eval.py"))
-b4q1 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(b4q1)
 
 LINE = 32
 SETS = 64
@@ -121,7 +117,7 @@ def main():
     args = ap.parse_args()
 
     instr = b4q1.parse_objdump(args.objdump)
-    ret = b4q1.load_f(args.retire_trace)
+    _, ret = b4q1.paired_streams(args, instr)
     stores = [(pc, instr[pc]["mn"]) for pc in ret
               if pc in instr and instr[pc]["kind"] == "mem" and instr[pc]["mn"] in SIZE]
 
@@ -129,14 +125,16 @@ def main():
     cache = DCache()
     line_writes = Counter()
     w_line_seq = []                       # W 流中的行号序列（用于连续段统计）
-    for ln in open(args.trace):
-        if ln[0] == "R":
-            a = int(ln[2:], 16)
+    for kind, a in records(args.trace):
+        if kind == "R":
             if cacheable(a):
                 cache.read(a // LINE, (a // LINE) // SETS)
-        elif ln[0] == "W":
-            a = int(ln[2:], 16)
-            mn = stores[w_pos][1] if w_pos < len(stores) else "sw"
+        elif kind == "W":
+            if w_pos >= len(stores):
+                ap.error("W 记录数超过 WB store 数")
+            mn = stores[w_pos][1]
+            if a % LINE + SIZE[mn] > LINE:
+                ap.error("跨行 store 未建模")
             w_pos += 1
             if not cacheable(a):
                 continue                     # SRAM/MMIO 直写不入 dcache
@@ -145,6 +143,9 @@ def main():
             cache.write(a // LINE, (a // LINE) // SETS, SIZE[mn], a % LINE)
             line_writes[a // LINE] += 1
             w_line_seq.append(a // LINE)
+
+    if w_pos != len(stores):
+        ap.error(f"W 记录 {w_pos} 条，WB store {len(stores)} 条")
 
     # 连续写段：同一行在 W 流中出现的所有位置是否连续（可合并为一个 burst 写）
     pos = defaultdict(list)
@@ -155,6 +156,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     L = []
     L.append(f"# store 指令 {len(stores):,} / W 记录 {w_pos:,}")
+    L.append("# 按出现顺序配对，宽度来自反汇编。仅建模可缓存地址，无事务号、陷入与取消信息。")
     L.append("")
     L.append("| 宽度 | 条数 | 字节 |")
     L.append("|---|---|---|")
@@ -171,7 +173,8 @@ def main():
     L.append(f"| 驱逐覆盖字节（位）分布 | " + " ".join(f"{k}:{v}" for k, v in sorted(cache.evict_bytes.items())) + " |")
     L.append(f"| 有写访问的行数 / 连续写段行数 | {len(line_writes):,} / {contiguous:,} |")
     vals = sorted(line_writes.values())
-    L.append(f"| 每行 store 次数 p50/p90/max | {vals[len(vals)//2]}/{vals[int(len(vals)*0.9)]}/{vals[-1]} |")
+    stats = f"{vals[len(vals)//2]}/{vals[int(len(vals)*0.9)]}/{vals[-1]}" if vals else "n/a"
+    L.append(f"| 每行 store 次数 p50/p90/max | {stats} |")
     text = "\n".join(L)
     print(text)
     with open(os.path.join(args.out, "store_analysis.md"), "w") as f:

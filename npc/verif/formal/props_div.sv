@@ -1,7 +1,7 @@
 // ============================================================================
 // Formal properties: radix2_div (Bug3) -- spec: DIV by zero => -1, REM => dividend
 // 配合 div.sby 使用：sby -f div.sby
-// 当前 RTL 在负被除数 / 0 时给出 +1，bmc 会立即返回反例。
+// 固定向量复核 -5 / 0；早期版本商为 +1。
 // 采用过程式 assert/cover（yosys -formal 直接支持，无 SVA property）。
 // ============================================================================
 module div_top (
@@ -58,10 +58,14 @@ module div_top (
     end
   end
 
-  // cover：正/负被除数两类除零路径都应可达
+  // 固定向量必须完成，不能仅靠“完成时比较”空泛通过。
+  reg [6:0] waiting;
   always @(posedge clk) begin
-    if (!rst && div_valid && divisor == 0 && !is_signed) cover (div_valid);
-    if (!rst && div_valid && divisor == 0 &&  is_signed) cover (div_valid);
-    if (!rst && zero_div && Q_valid) cover (Q_valid);
+    if (rst || !zero_div || Q_valid) waiting <= 0;
+    else waiting <= waiting + 1;
+    if (!rst) begin
+      assert (waiting < 7'd90);
+      cover (zero_div && Q_valid);
+    end
   end
 endmodule

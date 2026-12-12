@@ -8,7 +8,8 @@
 #       icache: A_now=25,862 A_ctrl=12,931 meta_now=2944；dcache: A_now=36,335 A_ctrl=18,168
 #   · SRAM 宏（fakeram45 拟合）：capacity_bytes × 4.1 μm²/B（1024x32=16,406、512x64=17,301）
 #   · 全芯片估算 = 56,609（其余固定部分 = 118,806-62,197）+ 逻辑 + SRAM
-import sys, math, glob
+import argparse
+import math
 
 A_NOW = {'i': 25862.0, 'd': 36335.0}
 A_CTRL = {'i': 12931.0, 'd': 18168.0}
@@ -17,39 +18,67 @@ SRAM_UPB = 4.11                       # μm²/byte（fakeram45 小宏拟合）
 REST = 118805.71 - (A_NOW['i'] + A_NOW['d'])
 
 def logic_area(nsram, blk, ways, which):
+    if (blk < 16 or blk > 1 << 26 or blk & (blk - 1) or
+            ways <= 0 or blk * ways != 16 * nsram):
+        raise ValueError(f"invalid {which} geometry: {nsram} SRAM, {blk} B, {ways} ways")
     slots = ways * 64
-    tag = 32 - int(math.log2(blk)) - 6
+    tag = 32 - (blk.bit_length() - 1) - 6
     meta = slots * (tag + 2)
     return A_CTRL[which] + (A_NOW[which] - A_CTRL[which]) * meta / META_NOW
 
 def rows(files):
     out = []
+    seen = set()
     for f in files:
-        for l in open(f):
-            if not l.startswith('TSV\t'): continue
-            p = l.rstrip('\n').split('\t')[1:]
-            total, ni, nd = int(p[0]), int(p[1]), int(p[2])
-            iblk, iw, dblk, dw = int(p[3]), int(p[4]), int(p[5]), int(p[6])
-            ih, dh, tmt = float(p[7]), float(p[8]), int(p[9])
-            li = logic_area(ni, iblk, iw, 'i')
-            ld = logic_area(nd, dblk, dw, 'd')
-            sram = (ni + nd) * 1024 * SRAM_UPB
-            out.append(dict(total=total, ni=ni, nd=nd, iblk=iblk, iw=iw, dblk=dblk, dw=dw,
-                            ih=ih, dh=dh, tmt=tmt, logic=li+ld, sram=sram,
-                            tot=li+ld+sram, chip=REST+li+ld+sram))
+        with open(f) as stream:
+            count = 0
+            for count, line in enumerate(stream, 1):
+                try:
+                    p = line.rstrip('\n').split('\t')
+                    if len(p) != 11 or p[0] != 'TSV':
+                        raise ValueError('expected 11 TSV fields')
+                    key = tuple(map(int, p[1:8]))
+                    total, ni, nd, iblk, iw, dblk, dw = key
+                    ih, dh, tmt = float(p[8]), float(p[9]), int(p[10])
+                    if total != ni + nd or total > 1 << 22 or not (0 <= ih <= 100 and 0 <= dh <= 100 and 0 < tmt < 1 << 64):
+                        raise ValueError('invalid total, hit rate or TMT')
+                    if key in seen:
+                        raise ValueError('duplicate configuration')
+                    seen.add(key)
+                    li = logic_area(ni, iblk, iw, 'i')
+                    ld = logic_area(nd, dblk, dw, 'd')
+                except ValueError as err:
+                    raise ValueError(f"{f}:{count}: {err}") from err
+                sram = (ni + nd) * 1024 * SRAM_UPB
+                out.append(dict(total=total, ni=ni, nd=nd, iblk=iblk, iw=iw, dblk=dblk, dw=dw,
+                                ih=ih, dh=dh, tmt=tmt, logic=li+ld, sram=sram,
+                                tot=li+ld+sram, chip=REST+li+ld+sram))
+            if not count:
+                raise ValueError(f"{f}: empty input")
     return out
 
 def fmt(r):
     return (f"I{r['ni']}SR {r['iblk']}B/{r['iw']}w + D{r['nd']}SR {r['dblk']}B/{r['dw']}w")
 
 def main():
-    rs = rows(sys.argv[1:])
-    base = [r for r in rs if r['total']==8 and r['iblk']==32 and r['iw']==2 and r['dblk']==32 and r['dw']==2][0]
+    parser = argparse.ArgumentParser(description='Compare cachesim TSV files from one workload and cost model.')
+    parser.add_argument('files', nargs='+')
+    parser.add_argument('--p-mem', type=float, default=0.75, help='Amdahl fraction, 0.75 for --cal or 0.5947 for the original model')
+    args = parser.parse_args()
+    if not 0 <= args.p_mem <= 1:
+        parser.error('--p-mem must be between 0 and 1')
+    try:
+        rs = rows(args.files)
+    except (OSError, ValueError) as err:
+        parser.error(str(err))
+    base = next((r for r in rs if r['ni']==r['nd']==4 and r['iblk']==r['dblk']==32), None)
+    if base is None:
+        parser.error('include the 8-SRAM baseline (I4/D4, 32B, 2 ways each)')
     print(f"# 基线: {fmt(base)}  TMT={base['tmt']:,}  I_hit={base['ih']:.2f}% D_hit={base['dh']:.2f}%  "
           f"逻辑={base['logic']:,.0f} SRAM={base['sram']:,.0f} 全芯片≈{base['chip']:,.0f}μm²")
 
     # E2：8KB 内 16B vs 32B（每类取 TMT 最优）
-    print("\n## E2 16B vs 32B（total=8，校准成本，TMT 越小越好）")
+    print("\n## E2 按 D 行长分组（total=8，TMT 越小越好）")
     print("| 配置 | I_hit | D_hit | TMT | vs 基线 | 逻辑面积 | +SRAM |")
     print("|---|---|---|---|---|---|---|")
     for blk in (16, 32, 64):
@@ -65,11 +94,11 @@ def main():
     for r in rs_sorted:
         if r['tmt'] < best_tmt - 1e-9:
             pareto.append(r); best_tmt = r['tmt']
-    print("\n## E3 Pareto 前沿（面积↓ + TMT↓；全芯片=固定56,565+逻辑+SRAM）")
-    print("| 配置 | I_hit | D_hit | TMT | vs基线 | 逻辑(不含SRAM) | +SRAM | 全芯片估算 | IPC× (p=0.75) |")
+    print(f"\n## E3 Pareto 前沿（面积↓ + TMT↓，全芯片=固定{REST:,.2f}+逻辑+SRAM）")
+    print(f"| 配置 | I_hit | D_hit | TMT | vs基线 | 逻辑(不含SRAM) | +SRAM | 全芯片估算 | IPC× (p={args.p_mem}) |")
     print("|---|---|---|---|---|---|---|---|---|")
     for r in sorted(pareto, key=lambda r: r['chip']):
-        amd = 1.0/((1-0.75) + 0.75*r['tmt']/base['tmt'])
+        amd = 1.0/((1-args.p_mem) + args.p_mem*r['tmt']/base['tmt'])
         print(f"| {fmt(r)} | {r['ih']:.2f}% | {r['dh']:.2f}% | {r['tmt']:,} | {base['tmt']/r['tmt']:.3f}× | "
               f"{r['logic']:,.0f} | {r['logic']+r['sram']:,.0f} | {r['chip']:,.0f} | {amd:.3f}× |")
 

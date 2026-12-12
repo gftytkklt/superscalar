@@ -7,7 +7,7 @@
 	.section .text
 	.globl _start
 _start:
-	li    s0, 0x80000000            # PSRAM（可缓存）
+	li    s0, 0x80100000            # PSRAM（可缓存）
 	li    s1, 0                     # 错误累积
 	li    s3, 0x0f000000            # SRAM 结果区（tb dump）
 
@@ -15,7 +15,7 @@ _start:
 	sd    t0, 0(s0)                 # 填充行：后续 load 命中
 	li    t0, 0x1122334455667788
 	sd    t0, 8(s0)
-	li    t0, 0x80000008
+	li    t0, 0x80100008
 	sd    t0, 16(s0)                # load→load 地址依赖用指针
 
 	# 1) ld -> addi（64 位）

@@ -41,12 +41,7 @@ module icache_stats (
       mpend<=0; hpend<=0; mt<=0; ht<=0; mreg<=R_MMIO;
     end else begin
       // ---- miss penalty：rd_miss 握手 → O_cpu_rvalid ----
-      if (rd_miss) begin
-        c_miss  <= c_miss + 64'd1;
-        mpend   <= 1'b1;
-        mt      <= 64'd0;
-        mreg    <= reg_of(I_cpu_addr);
-      end else if (mpend) begin
+      if (mpend) begin
         mt <= mt + 64'd1;
         if (O_cpu_rvalid) begin
           mp_total[mreg] <= mp_total[mreg] + mt + 64'd1;
@@ -55,12 +50,15 @@ module icache_stats (
           mpend <= 1'b0;
         end
       end
+      // 同拍处理旧响应和新请求。非阻塞赋值保证旧请求的时长计入旧区域。
+      if (rd_miss) begin
+        c_miss <= c_miss + 64'd1;
+        mpend <= 1'b1;
+        mt <= 0;
+        mreg <= reg_of(I_cpu_addr);
+      end
       // ---- hit latency：rd_hit 握手 → O_cpu_rvalid ----
-      if (rd_hit) begin
-        c_hit  <= c_hit + 64'd1;
-        hpend  <= 1'b1;
-        ht     <= 64'd0;
-      end else if (hpend) begin
+      if (hpend) begin
         ht <= ht + 64'd1;
         if (O_cpu_rvalid) begin
           hl_total <= hl_total + ht + 64'd1;
@@ -69,11 +67,17 @@ module icache_stats (
           hpend <= 1'b0;
         end
       end
+      if (rd_hit) begin
+        c_hit <= c_hit + 64'd1;
+        hpend <= 1'b1;
+        ht <= 0;
+      end
     end
   end
 
   function [63:0] avg(input [63:0] t, input [63:0] n); begin avg = (n!=0)?(t/n):0; end endfunction
   final begin
+    $display("ICACHE_SAMPLES: hit_pending=%0d miss_pending=%0d hit_cycles=%0d", hpend, mpend, hl_total);
     $display("ICACHE_MISS_PENALTY: psram(avg=%0d n=%0d peak=%0d) flash(avg=%0d n=%0d peak=%0d) sdram(avg=%0d n=%0d peak=%0d) sram_mmio(avg=%0d n=%0d) other_mmio(avg=%0d n=%0d)",
       avg(mp_total[R_PSRAM],mp_n[R_PSRAM]), mp_n[R_PSRAM], mp_peak[R_PSRAM],
       avg(mp_total[R_FLASH],mp_n[R_FLASH]), mp_n[R_FLASH], mp_peak[R_FLASH],

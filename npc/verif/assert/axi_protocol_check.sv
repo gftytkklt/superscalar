@@ -4,8 +4,8 @@
 // [1] ARVALID 保持到 ARREADY 握手
 //     AXI 规范：VALID 置位后，在 READY&&VALID 握手完成前不得撤销。
 //     S1.5 解耦后 arvalid = rd_ax_busy（寄存器，握手才清），本断言应恒成立。
-// [2] 可缓存区请求必须 32B burst；MMIO 请求必须单拍
-//     可缓存区(PSRAM) miss 时 cache 发 arlen=3(size=3)；MMIO 发 arlen=0。
+// [2] 可缓存区请求必须整行 burst；MMIO 请求必须单拍
+//     默认行宽 32B，可缓存区(PSRAM) miss 时 cache 发 arlen=3(size=3)；MMIO 发 arlen=0。
 // ============================================================================
 module axi_arvalid_hold (
     input clk, rst,
@@ -13,7 +13,7 @@ module axi_arvalid_hold (
 );
   reg arvalid_d, arready_d;
   always @(posedge clk) begin
-    arvalid_d <= arvalid;
+    arvalid_d <= !rst && arvalid;
     arready_d <= arready;
   end
   // AXI 规范: 上一拍 arvalid 且未握手(arready=0), 本拍 arvalid 必须保持。
@@ -24,7 +24,7 @@ module axi_arvalid_hold (
   end
 endmodule
 
-module axi_cacheable_burst (
+module axi_cacheable_burst #(parameter int LINE_BEATS = 4) (
     input clk, rst,
     input arvalid, arready,
     input cacheable,       // 1: 可缓存区(burst)事务
@@ -33,8 +33,8 @@ module axi_cacheable_burst (
 );
   always @(posedge clk) begin
     if (!rst && arvalid && arready && cacheable && !mmio_single)
-      if (arlen != 8'd3)
-        $error("AXI: cacheable req must be 32B burst (arlen=3), got %0d", arlen);
+      if (arlen != 8'(LINE_BEATS - 1))
+        $error("AXI: cacheable req must be one line (arlen=%0d), got %0d", LINE_BEATS-1, arlen);
     if (!rst && arvalid && arready && mmio_single)
       if (arlen != 8'd0)
         $error("AXI: MMIO req must be single beat (arlen=0), got %0d", arlen);
@@ -46,7 +46,7 @@ bind ysyx_22040750_dcachectrl axi_arvalid_hold u_dc_arh (
   .clk(I_clk), .rst(I_rst),
   .arvalid(O_mem_arvalid), .arready(I_mem_arready)
 );
-bind ysyx_22040750_dcachectrl axi_cacheable_burst u_dc_cb (
+bind ysyx_22040750_dcachectrl axi_cacheable_burst #(.LINE_BEATS(WAY_LANES)) u_dc_cb (
   .clk(I_clk), .rst(I_rst),
   .arvalid(O_mem_arvalid), .arready(I_mem_arready),
   .cacheable(~mmio_process), .mmio_single(mmio_process),
@@ -58,7 +58,7 @@ bind ysyx_22040750_icachectrl axi_arvalid_hold u_ic_arh (
   .clk(I_clk), .rst(I_rst),
   .arvalid(O_mem_arvalid), .arready(I_mem_arready)
 );
-bind ysyx_22040750_icachectrl axi_cacheable_burst u_ic_cb (
+bind ysyx_22040750_icachectrl axi_cacheable_burst #(.LINE_BEATS(WAY_LANES)) u_ic_cb (
   .clk(I_clk), .rst(I_rst),
   .arvalid(O_mem_arvalid), .arready(I_mem_arready),
   .cacheable(~mmio_process), .mmio_single(mmio_process),

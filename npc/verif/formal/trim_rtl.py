@@ -14,6 +14,9 @@ PROBE_PORTS = """
     ,output [31:0] PROBE_MEM_WB_pc
     ,output [31:0] PROBE_MEM_WB_inst
     ,output        PROBE_difftest_valid
+    ,output        PROBE_trap
+    ,output [63:0] PROBE_cause
+    ,output [31:0] PROBE_tval
     ,output        PROBE_MEM_WB_reg_wen
     ,output [4:0]  PROBE_MEM_WB_rd_addr
     ,output [63:0] PROBE_wr_data
@@ -68,6 +71,9 @@ PROBE_BODY = """
     assign PROBE_MEM_WB_pc       = MEM_WB_pc;
     assign PROBE_MEM_WB_inst     = MEM_WB_inst;
     assign PROBE_difftest_valid  = difftest_valid;
+    assign PROBE_trap            = MEM_WB_csr_intr;
+    assign PROBE_cause           = MEM_WB_csr_intr_no;
+    assign PROBE_tval            = MEM_WB_csr_tval;
     assign PROBE_MEM_WB_reg_wen  = MEM_WB_reg_wen;
     assign PROBE_MEM_WB_rd_addr  = MEM_WB_rd_addr;
     assign PROBE_wr_data         = wr_data;

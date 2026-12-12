@@ -1,17 +1,10 @@
 // ============================================================================
 // Formal: icache 透明性（REF vs DUT）—— 讲义 B3「通过形式化验证测试icache」
 //
-// ⚠️ 尝试记录（非活跃：未配 icache.sby，measure 结果见 records/STAGE_B3_CACHE_PERF.md §3）。
-//   实测：参数化最小实例(CACHE_SIZE=128B) + 下面这套 REF/DUT，z3 BMC 在 depth=6 即不可判定
-//   （256bit 缓存行 + 128 项查找表被位爆破成巨大 SAT，base case 无法在 60s 内求出）；
-//   控制层降级(datas 固定 0)同样不可判定；apt 老 boolector 与 yosys-smtbmc 协议不兼容。
-//   原因与工程内已移除的 `dcache.sby` 相同：含大查找表 / 宽数据行的 cache，BMC 状态空间爆炸。
-//   数据正确性改由仿真断言(axi_protocol_check/cache_bypass_check) + 定向微测试 + SoC difftest 覆盖。
-//
 // 设计（讲义 REF = 直接访存 / DUT = 经 icache 的等价性）：
 //   REF  = 一个最简单的访存系统：把 32 位对齐的请求地址译成一条指令；
 //   DUT  = ysyx_22040750_icachectrl（极小参数化实例 CACHE_SIZE=128B, BLOCK_SIZE=32B,
-//          GROUP_NUM=2 -> 8 行, index=1bit）。
+//          GROUP_NUM=2 -> 4 行, index=1bit）。
 //   透明性属性：O_cpu_rvalid 时 O_cpu_inst 必须 == 直接从存储器译出的指令。
 //   存储器建模为地址的**纯组合函数** mem(addr)（省去巨大 mem 状态）；AXI burst slave 返回
 //   32B 行(4 拍 64-bit, 小端)；SRAM 数据阵列作为受控从端(和 sram_behav 同语义)。
@@ -81,7 +74,7 @@ module icache_transparency (
   assign I_cpu_rd_req = ~I_rst;            // 持续请求（cache 按 rd_ready 串行处理）
   assign I_cpu_fencei  = 1'b0;             // fence.i 单独属性覆盖；此处关闭保持聚焦
   assign I_dcache_clean = 1'b1;            // 无真实 dcache：视为已干净
-  assign I_mem_arready  = 1'b1;            // 主透明性证明：无背压，简化状态
+  assign I_mem_arready = rstst >= 4'd7;    // 第一笔 miss 加有限 AR 背压
 
   // ---------------- 存储器：纯组合函数 mem(addr) ----------------
   // 仅在 [BASE, BASE+256) 内有意义（已由 assume 保证）。用于 REF 与 burst slave。
@@ -176,6 +169,10 @@ module icache_transparency (
 
   // cover：读路径可达
   always @(posedge I_clk) begin
-    if (!I_rst && O_cpu_rvalid) cover (1'b1);
+    if (!I_rst) begin
+      if (O_cpu_rvalid) assert (qv);
+      cover (O_cpu_rvalid && qv);
+      cover (O_mem_arvalid && !I_mem_arready);
+    end
   end
 endmodule

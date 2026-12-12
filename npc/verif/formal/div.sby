@@ -3,7 +3,7 @@ mode bmc
 depth 100
 
 [engines]
-smtbmc z3
+smtbmc boolector
 
 [script]
 read_verilog -formal -sv vsrc_fm.v

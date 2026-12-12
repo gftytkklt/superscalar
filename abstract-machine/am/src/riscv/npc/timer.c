@@ -1,11 +1,8 @@
 #include <am.h>
 
 // 阶段 J4：定时器。CLINT mtime（基址 0x02000000，mtime @ +0xbff8）每拍 +1。
-// 注意：RTL 的 mtime 读写按"全地址严格相等"译码（无 size 检查，见 ysyx_22040750.clint
-//   I_clint_araddr == MTIME_ADDR），且只支持对寄存器地址的整 8B 访问；若拆成 4B 读写
-//   会因地址不精确匹配而读不到/请求挂起（见 STAGE_J4 记录 caveat）。
-// 故这里用内联汇编 `ld` 对 0x0200bff8 做**单一 64 位对齐读**（编译器独立保证 arsize=8、
-//   araddr=0x0200bff8），避免拆成两次 lw。
+// CLINT 以 8 字节寄存器译码，支持高低半字访问。RV64 在此用一次对齐 ld
+// 取得同一时点的值，避免拆读跨越低 32 位回绕。拆读需按高、低、高核对。
 #define CLINT_MTIME 0x0200bff8L
 
 void __am_timer_init() {

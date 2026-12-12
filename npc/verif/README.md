@@ -1,5 +1,7 @@
 # npc/verif —— 自研处理器验证环境与文档区
 
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](records/process/system_followup_20261212/README.md) · [原回归发现的反例](records/process/system_regression_20261212/README.md) · [首批修改与实验](records/process/system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+
 > **2026-12-12 全项目审阅** · [结果及证据](records/process/system_review_20261212/README.md) · [多核超标量乱序 RISC-V 开发路线](records/process/system_review_20261212/roadmap/README.md)。路线为建议，Linux M2-P1 仍在设计讨论。
 
 > **当前主线（2026-10-21）**：CRP既有批准范围已确认并[关闭提交65edf6c](records/process/code_correctness_review/repair-status/final-20261021/README.md#closure-20261021)；109修复验收通过、6延期/Partial、2能力移交、2无需实施闭合，原未测限制保留。用户要求回到Linux启动主线；M1已交接，[M2计划v0.2](docs/LINUX_M2_PLAN.md)已获用户确认，P1已Start / Active（设计讨论）。唯一下一入口见[TASK_QUEUE / Linux Next](../../.agent/TASK_QUEUE.md#linux-next)；下方各日期的CCR/CRP状态保留历史截面。
@@ -16,29 +18,29 @@
 
 | 条目 | 功能 |
 |---|---|
-| `Makefile` | 裸核微验证构建入口。主要目标：`make [all]`（跑全部 `tests/*.S`）、`make run T=xxx`、`make fst T=xxx`（FST 波形）、`make ptest/pfst T=xxx`（**主存模式** `NPC_PMEM_BOOT`，复位 `0x7ffffffc`→首取 `0x80000000`，验证可缓存区 I/D cache）、`make pboot`（PSRAM memtest 探针，`PB_N=<字节数>`）、`make assert`/`assert-cache`、`make axiburst`（AXI burst 专用 tb）、`make formal`（SymbiYosys）、`make bins`、`make clean`。`.deps_*` 只跟踪清单输入。链接脚本和编译选项变化后，须核实镜像与模型均已更新 |
-| `tb_main.cpp` | Verilator testbench：AXI4 从端内存模型 + 时钟/复位 harness；检查结束、超时与 `gotError`，缺每例结果比对。SoC 的 `a0` 终态判定不适用于这个模型；`VTB_MAXT` 周期看门狗（默认 400000，出波形时 30000） |
+| `Makefile` | 裸核微验证构建入口。主要目标：`make [all]`（跑全部 `tests/*.S`）、`make run T=xxx`、`make fst T=xxx`（FST 波形）、`make ptest/pfst T=xxx`（**主存模式** `NPC_PMEM_BOOT`，复位 `0x7ffffffc`→首取 `0x80000000`，验证可缓存区 I/D cache）、`make pboot`（PSRAM memtest 探针，`PB_N=<字节数>`）、`make assert`/`assert-cache`、`make axiburst`（AXI burst 专用 tb）、`make formal`（SymbiYosys）、`make bins`、`make clean`。依赖包含链接脚本、清单与主要构建参数。使用独立 BUILD 保存结果 |
+| `tb_main.cpp` | Verilator testbench：AXI4 从端内存模型 + 时钟/复位 harness；检查结束、超时、`gotError` 及逐例写入签名。SoC 的 `a0` 终态判定不适用于这个模型；`VTB_MAXT` 周期看门狗（默认 400000，出波形时 30000） |
 | `tb_axiburst.cpp` | AXI burst 行为专用 testbench（配合 `formal/axiburst.sby` 与 `make axiburst`） |
-| `tests/` | **汇编微测试 15 例**（`make all`）：`bug2_csr`（CSR 冒险）、`bug3_div`（有符号除零）、`bug4_fencei`、`cache_data`、`cache_region`、`fencei_cache`、`fencei_pipeline`（SMC+fence.i 反例）、`lduse_fwd`（load→use 前递）、`partial_store`（同一行部分写保留，写分配路径待补）、`pmem_stress`（8 KiB 写读）、`psram_burst`（两段 32 B）、`residual_mret`、`mret_status`（MPP/MIE 状态栈）、`inst_misaligned`（目标对齐/mtval/共享trap）、`shift_fwd`（移位结果下一条消费） |
-| `assert/` | 仿真期断言 **12 文件、16 个模块、18 处 bind、58 处 `$error`**（源码计数，`make assert` 关旁路检查的 3 处）。历史 4 件：`cache_bypass_check`（可 `CACHE_CHECK_OFF`）/`csr_hazard_check`/`div_zero_check`/`axi_protocol_check`；**RTL 标准模型化8 件现49条（含本次mtval提交检查）**：`dcache_write_check`（B 单一 ack/pend 纪律）、`pc_fetch_check`（取指槽契约）、`mdu_pair_check`（mul/div 对拍）、`hazard_forward_check`（match 五要素/前递优先级）、`ex_mem_check`（响应门复合语义）、`slave_crossbar_check`（owner 纪律）、`csr_intr_check`（CSR 互斥/中断及mtval提交）、`axi_crossbar_check`（仲裁纪律） |
-| `formal/` | 形式化 **4 件**：`div.sby`（depth 100, z3）、`axiburst.sby`（35, z3）、`icache.sby`（20, boolector）、`pipeline.sby`（12, boolector；深探 `depth 20`）；`trim_rtl.py` 裁剪 RTL 并注入 50 个 `PROBE_*` 探针；`props_dcache.sv` 为无 sby 的历史残留 |
-| `perf/` | 性能探针 10 个（`perf_counters.sv` + `dcache_stats/icache_stats/apbdly_check/axidly_check/axiwatch/sdramprobe/sdramcore_probe/pmem_probe/dcache_axi_probe.sv`，经 `npc/Makefile` 的 `VSRC` 注入全系统 SoC 仿真）与分析脚本 7 个（`amat_report.py`/`ctr_trace_plot.py`/`trace_locality.py`/`trace_compress.py`/`branchsim.py`/`b4_quant_eval.py`/`store_path_analysis.py`）。**不接入本 Makefile**（裸核仿真不出 `PERF`） |
+| `tests/` | **汇编微测试 15 例**（`make all`）：`bug2_csr`（CSR 冒险）、`bug3_div`（有符号除零）、`bug4_fencei`、`cache_data`、`cache_region`、`fencei_cache`、`fencei_pipeline`（SMC+fence.i 反例）、`lduse_fwd`（load→use 前递）、`partial_store`（同一行部分写保留，冲突驱逐及重填复验）、`pmem_stress`（8 KiB 写读）、`psram_burst`（两段 32 B）、`residual_mret`、`mret_status`（MPP/MIE 状态栈）、`inst_misaligned`（目标对齐/mtval/共享trap）、`shift_fwd`（移位结果下一条消费） |
+| `assert/` | 仿真期断言 **12 文件、15 个模块、18 处 bind、62 处 `$error`**（源码计数，`make assert` 关旁路检查的 3 处）。历史 4 件：`cache_bypass_check`（可 `CACHE_CHECK_OFF`）/`csr_hazard_check`/`div_zero_check`/`axi_protocol_check`；**RTL 标准模型化8 件（含 mtval 提交检查）**：`dcache_write_check`（回填末拍、写地址与 B 应答）、`pc_fetch_check`（取指槽契约）、`mdu_pair_check`（mul/div 对拍）、`hazard_forward_check`（match 五要素/前递优先级）、`ex_mem_check`（响应门复合语义）、`slave_crossbar_check`（owner 纪律）、`csr_intr_check`（CSR 互斥/中断及mtval提交）、`axi_crossbar_check`（仲裁纪律） |
+| `formal/` | 形式化 **4 件**：`div.sby`（depth 100, boolector）、`axiburst.sby`（35, z3）、`icache.sby`（20, boolector）、`pipeline.sby`（12, boolector；历史深探 `depth 20`）；`trim_rtl.py` 裁剪 RTL 并注入 53 个 `PROBE_*` 探针；`props_dcache.sv` 为无 sby 的历史残留 |
+| `perf/` | 性能探针 10 个（`perf_counters.sv` + `dcache_stats/icache_stats/apbdly_check/axidly_check/axiwatch/sdramprobe/sdramcore_probe/pmem_probe/dcache_axi_probe.sv`，经 `npc/Makefile` 的 `VSRC` 注入全系统 SoC 仿真）与分析脚本 7 个及共用 trace_reader.py（`amat_report.py`/`ctr_trace_plot.py`/`trace_locality.py`/`trace_compress.py`/`branchsim.py`/`b4_quant_eval.py`/`store_path_analysis.py`）。**不接入本 Makefile**（裸核仿真不出 `PERF`） |
 | `cachesim/` | 参数化 cache 模拟器（C++，读 `CACHESIM_TRACE` 导出的 trace 扫配置）；用法见其 `README.md` |
-| `sdram/` | SDRAM AXI 控制器定向回归 TB：`./run.sh` → `[TB] ALL PASS`（7 case：单/突发读写、读写交替、16 拍长突发、跨行边界）；详见其 `README.md` |
+| `sdram/` | SDRAM AXI 控制器定向回归 TB：`./run.sh` → `[TB] ALL PASS`（控制器 A–I、双 rank 哨兵与 64→32 桥检查）；详见其 `README.md` |
 | `sta/` | 综合/STA 与部件频率探针：`gen_synth_rtl.py`（去 DPI/blackbox SRAM）、`patch_apbdelayer.py`、`probe/probe_run.sh`；结果 `result*/` |
 | `boot/` | 裸机探针启动代码：`boot.S`（FSBL 搬运）、`psram_memtest.S`（PSRAM 存储测试，配 `make pboot`） |
 | `linux/dtb/` | Linux DTB 按目标编译入口：M1-P2 `TARGET=nemu` 从 NEMU `.config` 生成 native 128 MiB PMEM DTS/DTB；P8已补UART/MTIMER并实测交互shell，见其 `README.md` |
 | `linux/initramfs/` | M1-P3 initramfs 首版：复用 M0 静态 BusyBox 与 kernel `gen_init_cpio` 生成 NEMU `newc`/gzip 归档；见其 `README.md` |
 | `linux/boot/` | M1-P8 native OpenSBI/Linux独立构建、串口FIFO两轮shell验收、日志/配置/哈希；见其README |
-| `riscv_tests_{build,run}.sh`、`riscv_tests_patch_env.py`、`riscv_tests_skip.txt` | riscv-tests 双目标套件资产（见 §3-⑤）；`riscv_tests_link_npc.ld` 由 build 脚本**当场生成**（不入库） |
+| `riscv_tests_{build,run}.sh`、`riscv_tests_run.py`、`riscv_tests_patch_env.py`、`riscv_tests_skip.txt` | riscv-tests 双目标套件资产（见 §3-⑤）；`riscv_tests_link_npc.ld` 由 build 脚本**当场生成**（不入库） |
 | `build/` | 构建产物（Verilator 模型/镜像/波形/日志），不入库 |
 
 ## 2. 快速命令
 
-以下从 `npc/verif` 执行。`make all` 可能吞掉子测失败，裸核须逐例核签名。riscv-tests 的 GOOD 优先匹配、缺例和退出码，以及 SDRAM 的普通 finish 均可能造成假通过。[判据复核](records/process/system_review_20261212/verification/README.md)列出负控。构建可能写入嵌套仓库，SoC `sim` 含课程自动提交钩子。默认 [NPC 与 REF 二进制](records/process/system_review_20261212/simulator/README.md#elf-pair) 已发现旧接口行为，正式复验前两者均须按同版重建。
+以下从 `npc/verif` 执行。裸核按用例核对写入签名，SDRAM 和 ISA 入口会传播失败。SoC `sim` 含课程自动提交钩子，隔离回归详见[整机证据](records/process/system_repairs_20261212/integration/README.md)。
 
 ```bash
-make run T=cache_data        # 裸核单例，另核结果
+make run T=cache_data        # 裸核单例，含结果签名
 make                         # 裸核全部 15 例
 make fst T=cache_data        # 裸核 + FST 波形
 make ptest T=pmem_stress      # 主存模式（0x80000000 boot）
@@ -60,21 +62,21 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
    用法：`make ptest T=<name>` / `make pfst T=<name>`（波形）。
    产物：同 ① + `build/<T>.fst`。详见：`docs/VERIF_TESTS.md` §1。
 
-3. **仿真期断言回归** —— 12 个源文件（58 处 `$error`）在仿真中主动报错：历史 4 件（cache 旁路 / CSR 冒险 / 除零 / AXI 协议）+ RTL 标准模型化 8 件（写响应/取指槽/MDU 对拍/前递/EX_MEM/owner/CSR 中断/仲裁纪律，见 `records/knowledge/CPU_STD_MODELS.md`）。
+3. **仿真期断言回归** —— 12 个源文件（62 处 `$error`）在仿真中主动报错：历史 4 件（cache 旁路 / CSR 冒险 / 除零 / AXI 协议）+ RTL 标准模型化 8 件（写响应/取指槽/MDU 对拍/前递/EX_MEM/owner/CSR 中断/仲裁纪律，见 `records/knowledge/CPU_STD_MODELS.md`）。
    用法：`make assert`（关 cache 旁路检查，聚焦 bug2/3）/ `make assert-cache`（全开）。
    产物：逐例 PASS/FAIL + `build/assert_*.log`（`%Error`）。详见：`docs/VERIF_TESTS.md` §3、`assert/*.sv`。
 
-4. **形式化（SymbiYosys BMC）** —— 除零、AXI burst、icache 透明性、五级流水受限对照的有界检查。当前裁剪模型须重建并检查 ready、首笔提交、比较范围和可达性。
+4. **形式化（SymbiYosys BMC）** —— 除零、AXI burst、icache 透明性、五级流水受限对照的有界检查。每次运行 BMC 和 cover，取指 ready 和首笔比较已修正。
    用法：`make formal`（四件；`pipeline` depth 12 ≈2s）；深探：
    `sed 's/^depth 12/depth 20/' formal/pipeline.sby > /tmp/p20.sby && cd formal && timeout 3600 sby -f /tmp/p20.sby`
    （depth 20 约 6–8 分钟；depth 24 限时 1h 未判定）。
-   产物：`formal/<design>/`（status/logfile/model/trace）。详见：`docs/VERIF_TESTS.md` §4、`records/knowledge/FORMAL_VERIFICATION_NPC.md`。
+   产物：`build/formal.<唯一目录>/`（status/logfile/model/trace）。详见：`docs/VERIF_TESTS.md` §4、`records/knowledge/FORMAL_VERIFICATION_NPC.md`。
 
 5. **riscv-tests 双目标套件** —— 官方 rv64ui+rv64um 67 例 ISA 回归（NPC 自校验；NEMU 对照）。
-   用法：`./riscv_tests_build.sh npc`（或 `nemu`）→ `TARGET=npc DIFF=0 ./riscv_tests_run.sh`
-   （env：`MAXCYC=1000000`、`WALL=120`、`SKIP_FILE`、`OUT`）；单例 从根目录用 `npc/build/ysyxSoCFull <bin> <REF.so>`（先核对编译配置）。
-   产物：五类结果表（PASS/FAIL/SKIP/TIMEOUT/UNDET） `records/process/RISCV_TESTS_RESULT_npc.md`；判据 `ebreak`+a0 → `HIT GOOD/BAD TRAP`；
-   历史 **66 PASS / 0 FAIL / 1 SKIP（ma_data，数据错位异常未实现）**。旧表 [cycles 误记为命中数](records/process/system_review_20261212/verification/README.md#rvcycles)，不得用于性能比较。详见：`docs/RISCV_TESTS_PLAN.md`。
+   用法：`TARGET=npc DIFF=0 ./riscv_tests_run.sh` 每次在新目录重建载荷。另选 TARGET=nemu 或 NPC DIFF=1
+   （env：`MAXCYC=1000000`、`WALL=120`、`SKIP_FILE`、`OUT`）；单例从根目录用 `npc/build/ysyxSoCFull <bin> <REF.so>`（先核对编译配置）。
+   产物：五类结果表（PASS/FAIL/SKIP/TIMEOUT/UNDET） `build/rvtests_logs/<目标>-<唯一目录>/RISCV_TESTS_RESULT_<目标>.md`；判据 `ebreak`+a0 → `HIT GOOD/BAD TRAP`；
+   [三组复测](records/process/system_repairs_20261212/runner/README.md)各 **66 PASS / 0 FAIL / 1 SKIP（ma_data，数据错位异常未实现）**。旧表 [cycles 误记为命中数](records/process/system_review_20261212/verification/README.md#rvcycles)，不得用于性能比较。详见：`docs/RISCV_TESTS_PLAN.md`。
 
 6. **波形调试（VCD/FST）** —— 定位时序/握手/重定向问题的首选证据（本项目多起缺陷靠窄窗口波形闭合）。
    用法：SoC：在 `npc/` 执行 `make sim IMG=<bin> WITH_TRACE=1 WAVE=1 WAVE_ON=1 WAVE_FILE=<path> WAVE_START=<t0> WAVE_END=<t1> WAVE_DIV=<N> SIM_END=<t>`；
@@ -97,7 +99,7 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
    `PMEM STUCK` 行。详见：§4、`records/knowledge/SDRAM_AXI_BURST_DEBUG.md`。
 
 9. **trace 导出 + cachesim** —— 导出访存/性能序列，离线扫 cache 配置找最优。
-   用法：运行期 `CACHESIM_TRACE=<path>`（`F/R/W` 行，F 为取指握手，R/W 采请求电平，背压时核对重复计数）或 `PERF_CTR_TRACE=<path>`（CSV）；
+   用法：运行期 `CACHESIM_TRACE=<path>`（`F/R/W` 行，按握手计数）、`RETIRE_TRACE=<path>`（有效 WB 事件，连续相同 PC 不合并）或 `PERF_CTR_TRACE=<path>`（CSV）；
    `cd cachesim && g++ -O2 -std=c++17 -o cachesim main.cpp cachesim.cpp && ./cachesim <trace> --cal`。固定配置时同时指定 `--i` 和 `--d`，限二次幂行长，详见[误差与工具限制](records/process/system_review_20261212/performance/README.md)。
    产物：命中率 / extra-stall TMT / 推荐配置。详见：`cachesim/README.md`。
 
@@ -109,7 +111,7 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
     产物：表/图/CSV。详见：`records/process/B4_QUANT*.md`、`records/knowledge/`。
 
 11. **SDRAM AXI 定向回归** —— AXI BFM 直驱控制器 + 颗粒模型，防止 P-D 双根因回归。
-    用法：`cd sdram && ./run.sh`。产物：`[TB] ALL PASS`（7 case）。详见：`sdram/README.md`、`docs/VERIF_TESTS.md` §5。
+    用法：`cd sdram && ./run.sh`。产物：`[TB] ALL PASS`（控制器 A–I 和独立宽拆桥）。详见：`sdram/README.md`、`docs/VERIF_TESTS.md` §5。
 
 12. **综合/STA 与部件频率探针** —— 面积/时序评估（P-A 历史估算 118,805.71μm²、f_max 426MHz），性能改动前必采样。
     用法：`python3 sta/gen_synth_rtl.py ../vsrc/ysyx_22040750.v <新输出.v>` 生成可综合 RTL → `make -C <yosys-sta 目录> syn sta DESIGN=… PDK=nangate45
@@ -127,7 +129,7 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
 
 15. **开关速查与定向用例索引** —— 常用编译/运行开关与历史调试用例。
     开关：`DIFF / WAVE(+WAVE_ON/WAVE_FILE/WAVE_START/END/DIV) / WITH_TRACE / WITH_SDL / PERF / PERF_R45 /
-    PERF_R426 / DEBUG_APBDLY / DEBUG_AXIDLY`、AM 侧 `BOOT_MODE / HEAP_SIZE / LDS / BOOT_S`；`npc/build/.build_cfg` 缺 `DEBUG_AXIDLY`，头文件等依赖也不完整。裸核 `.deps_*` 有独立边界，见 [NCR-F0008/F0016](records/process/npc_correctness_review/FINDINGS.md)。
+    PERF_R426 / DEBUG_APBDLY / DEBUG_AXIDLY`、AM 侧 `BOOT_MODE / HEAP_SIZE / LDS / BOOT_S`；`npc/build/.build_cfg` 含 `DEBUG_AXIDLY`，Makefile 与宿主头文件为显式依赖。裸核 `.deps_*` 有独立边界，见 [NCR-F0008/F0016](records/process/npc_correctness_review/FINDINGS.md)。
     定向用例：正式 15 例见 §1（其中 `fencei_pipeline`=SMC 反例、`lduse_fwd`=load-use 前递、`shift_fwd`=移位自依赖）；
     历史 `tmp/*.S`（`divuw_dbg.S`、`jalr_raw.S`、`jalr_seq.S`）与 records 内嵌反例（如 R-5b 远目标行边界用例）。
     详见：`docs/RUN_GUIDE.md`、`docs/DEBUG_WORKFLOW.md` §2。
@@ -137,8 +139,8 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
 | 输出行 | 来源探针 | 关键字段含义 |
 |---|---|---|
 | `PERF[snap @N]` | `perf_counters` | 每 5,000,000 周期的进度快照（长跑用） |
-| `PERF[ebreak]` / `PERF[final]` | `perf_counters` | `cycles/retire/ifu_deliver/lsu/exu`；consistency；classes（mem/csr/branch/compute/other/bubble）；`ifu_miss/mul`；stalls（lduse/mdu）；branches（taken/ntaken/jal/jalr）；rd/st_region |
-| `PERF-CHECK OK/FAIL` | `perf_counters` | 仅打印。逐项读 FAIL，首个 OK 不含独立 exu 检查。bubble 只检查 `deliver−decode > bubble+1`，无对称下界 |
+| `PERF[ebreak]` / `PERF[final]` | `perf_counters` | `cycles/retire/ifu_deliver/lsu/exu`；classes（mem/csr/branch/compute/other/bubble）；`ifu_miss/mul`；stalls（lduse/mdu）；branches（taken/ntaken/jal/jalr）；rd/st_region |
+| `PERF-CHECK OK/FAIL` | `perf_counters` | 按 pipeline、cat_sum、fetch 校验在途、分类和取指守恒。riscv-tests 将失败或缺项标为性能无效并返回非零 |
 | `ICACHE_STAT` / `ICACHE_MISS_PENALTY` | `icache_stats` | hit/miss/hit_lat/tmt_sum；分区域缺失 avg/n/peak |
 | `DCACHE_STAT` / `DCACHE_*_MISS_PENALTY` / `DCACHE_WR_MISS_SPLIT` / `DCACHE_MMIO_LAT` | `dcache_stats` | hit/miss/wb；读/写缺失分区域代价；写缺失 fill/wb 拆分；MMIO 时延 |
 | `APBDLY_CHECK … EQUATION OK/eqv` | `apbdly_check` | `n_txn/eq_viol/avg_k/avg_exp/avg_t1′/max_k`；延迟等式 按整数截断核对实际延迟，前提为开启延迟且有对应事务 |

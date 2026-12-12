@@ -64,3 +64,7 @@
 - [如何识别过期的 REF 和 NPC 宿主](../process/system_review_20261212/simulator/README.md#elf-pair)给出哈希、符号、调用点和复验条件。
 - [同一日志中的命中次数、半周期与处理器周期](../process/system_review_20261212/verification/README.md#rvcycles)及[缓存模型和 STA 复核](../process/system_review_20261212/performance/README.md)说明如何划分采样窗口、校准范围和配置身份。
 - [多核验证路线](../process/system_review_20261212/roadmap/README.md)区分退休、访存可见和一致性事件。
+- [脏行回写和非法末拍反例](../process/system_followup_20261212/core/README.md)将总线时序、独立断言与负控对应。[SDRAM 探针对账](../process/system_followup_20261212/perf/README.md)同时检查主端行、从端逐拍和地址窗口。
+- [API 与调用端复核](../process/system_followup_20261212/ons/README.md)用源码重编结果验证用户事件边界，另见[裸命令与路径查找](../process/system_followup_20261212/navy/README.md)。
+- [RT 引导单变量对照](../process/system_regression_20261212/compare/README.md)用同一镜像、两种延迟和总线握手记录定位无效 RLAST 引发的重复回写。
+- [VGA 逐点复核](../process/system_regression_20261212/nvboard/README.md)将管脚输出、接收器计数与离屏帧区分，复现复位采样造成的十像素偏移。

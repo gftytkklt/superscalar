@@ -16,6 +16,7 @@ import os
 import sys
 import argparse
 import numpy as np
+from trace_reader import records
 
 # 与 dcache_stats.sv / cachesim RegionCost 相同的区域口径（上界开区间）
 REGIONS = [
@@ -36,19 +37,16 @@ def region_of(addrs):
 
 def parse_trace(path, streams, max_n):
     ops, addrs = [], []
-    with open(path, "r") as f:
-        for ln in f:
-            if len(ln) < 3 or ln[0] not in streams:
-                continue
-            try:
-                a = int(ln[2:].strip(), 16)
-            except ValueError:
-                continue
-            ops.append(ln[0])
-            addrs.append(a)
-            if max_n and len(addrs) >= max_n:
-                break
-    return np.array(ops, dtype="U1"), np.array(addrs, dtype=np.uint64)
+    scanned = 0
+    for op, addr in records(path):
+        scanned += 1
+        if op not in streams:
+            continue
+        ops.append(op)
+        addrs.append(addr)
+        if max_n and len(addrs) >= max_n:
+            break
+    return scanned, np.array(ops, dtype="U1"), np.array(addrs, dtype=np.uint64)
 
 
 def stream_stats(op, addrs, line):
@@ -119,8 +117,12 @@ def main():
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()
 
-    streams = [s for s in args.streams.split(",") if s]
-    ops, addrs = parse_trace(args.trace, set(streams), args.max)
+    if args.max < 0 or args.line <= 0 or args.window <= 0:
+        ap.error("--max 应非负，--line 和 --window 应为正数")
+    streams = args.streams.split(",")
+    if not set(streams) <= {"F", "R", "W"} or len(streams) != len(set(streams)):
+        ap.error("--streams 只允许互不重复的 F,R,W")
+    scanned, ops, addrs = parse_trace(args.trace, set(streams), args.max)
     if args.cacheable_only:
         keep = np.zeros(addrs.shape, dtype=bool)
         for _, lo, hi in REGIONS:
@@ -142,7 +144,7 @@ def main():
 
     # ---- 汇总表 ----
     lines_out = [
-        f"# trace={args.trace}  size={size_mb:.1f}MB  accesses={ops.size:,}  line={args.line}B  window={args.window}",
+        f"# trace={args.trace}  size={size_mb:.1f}MB  scanned={scanned:,}  filtered={scanned-ops.size:,}  accesses={ops.size:,}  max={args.max}  line={args.line}B  window={args.window}",
         "",
         "| stream | accesses | unique_lines | regions(top) | same_line% | near_line% | seq_fwd% | dist_mean | dist_p50 | gap_p50 | gap_p90 | gap<=64% |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",

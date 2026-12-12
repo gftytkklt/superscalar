@@ -23,16 +23,8 @@ void set_wb_pc_ptr(const svOpenArrayHandle r) {
 void set_wb_inst_ptr(const svOpenArrayHandle r) {
   wb_inst = (uint32_t *)(((VerilatedDpiOpenVar*)r)->datap());
 }
-void sim_end(){
-  //set_gpr_ptr(10);
-  //printf("%ld\n", cpu_gpr[10]);
-  if(cpu_gpr[10]){
-    printf("%lu: %s at pc = 0x%08x, ret code=0x%lxh\n", sim_time, ANSI_FMT("HIT BAD TRAP", ANSI_FG_RED), *wb_pc, cpu_gpr[10]);
-  }
-  else{
-    printf("%lu: %s at pc = 0x%08x\n", sim_time, ANSI_FMT("HIT GOOD TRAP", ANSI_FG_GREEN), *wb_pc);
-  }
-  //printf(" C: Im called fronm Scope :: %s \n\n ",svGetNameFromScope(svGetScope() ));
-  //Vcpu_top::check();
+void sim_end() {
+  // The edge callback runs before WB's nonblocking updates become observable.
+  // Defer the terminal verdict and PC sample to the host after eval/difftest.
   finish = true;
 }

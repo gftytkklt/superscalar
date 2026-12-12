@@ -12,8 +12,13 @@ import sys
 import time
 
 root = Path(__file__).resolve().parents[4]
+build = root / 'npc/verif/build'
 p = argparse.ArgumentParser()
-p.add_argument('--out', type=Path, default=root / 'npc/verif/build/linux-boot/nemu-p8')
+p.add_argument('--out', type=Path, default=build / 'linux-boot/nemu-p8')
+p.add_argument('--opensbi-out', type=Path)
+p.add_argument('--kernel-out', type=Path, default=build / 'linux-kernel/nemu-p8')
+p.add_argument('--initramfs-out', type=Path, default=build / 'linux-initramfs/nemu-p8')
+p.add_argument('--dtb-out', type=Path, default=build / 'linux-dtb/nemu')
 p.add_argument('--timeout', type=float, default=180, help='automatic boot/shell timeout (seconds)')
 p.add_argument('--interactive', action='store_true', help='keep a live serial terminal; Ctrl+C/Ctrl+] exit NEMU; no automatic timeout')
 a = p.parse_args()
@@ -23,9 +28,11 @@ out = a.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 if not a.interactive:
     (out / 'result.json').unlink(missing_ok=True)
-firmware = out / 'opensbi/platform/generic/firmware/fw_jump.bin'
-kernel = root / 'npc/verif/build/linux-kernel/nemu-p8/arch/riscv/boot/Image'
-dtb = root / 'npc/verif/build/linux-dtb/nemu/nemu.dtb'
+    (out / 'manifest.json').unlink(missing_ok=True)
+opensbi = (a.opensbi_out or out / 'opensbi').resolve() / 'platform/generic'
+firmware = opensbi / 'firmware/fw_jump.bin'
+kernel = a.kernel_out.resolve() / 'arch/riscv/boot/Image'
+dtb = a.dtb_out.resolve() / 'nemu.dtb'
 elf = firmware.with_suffix('.elf')
 # Check firmware memory footprint, including BSS, independently of flat .bin size.
 headers = subprocess.check_output(['riscv64-linux-gnu-readelf', '-lW', str(elf)], text=True)
@@ -65,35 +72,36 @@ try:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
         (out / 'pid').write_text(str(proc.pid) + '\n')
         deadline = time.monotonic() + a.timeout
-        sent = False
-        second_round = False
+        listing_start = init_start = None
         while time.monotonic() < deadline:
             text = log_path.read_bytes().decode(errors='replace').replace('\r', '')
-            if not sent and '/ # ' in text:
-                os.write(fd, b'ls /\necho M1P8_OK\n')
-                sent = True
-            if sent and not second_round and re.search(r'(?m)^(?:/ # )?M1P8_OK$', text):
-                os.write(fd, b'cat /init\necho M1P8_DONE\n')
-                second_round = True
-            if second_round and re.search(r'(?m)^(?:/ # )?M1P8_DONE$', text):
-                for expected in ['OpenSBI', 'Linux version', 'Run /init as init process',
-                                 'M1P8_OK\n', '#!/bin/sh', '/bin/sh']:
+            if listing_start is None and '/ # ' in text:
+                listing_start = len(text)
+                os.write(fd, b'ls / && echo M1P8_OK\n')
+            if listing_start is not None and init_start is None:
+                listing = text[listing_start:]
+                marker = re.search(r'(?m)^(?:/ # )?M1P8_OK$', listing)
+                if marker:
+                    # Accept multi-column and multi-line ls output. Later /init
+                    # contents and kernel messages cannot supply missing names.
+                    if not {'dev', 'proc', 'sys', 'bin'} <= set(listing[:marker.start()].split()):
+                        raise RuntimeError('Root directory output missing')
+                    init_start = len(text)
+                    os.write(fd, b'cat /init && echo M1P8_DONE\n')
+            if init_start is not None and re.search(r'(?m)^(?:/ # )?M1P8_DONE$', text[init_start:]):
+                for expected in ['OpenSBI', 'Linux version', 'Run /init as init process']:
                     if expected not in text:
                         raise RuntimeError(f'Missing boot/shell evidence: {expected}')
-                if not re.search(r'(?m)^(?:/ # )?M1P8_OK$', text):
-                    raise RuntimeError('Echo command output missing (command echo is insufficient)')
-                if not all(word in text for word in ['dev', 'proc', 'sys', 'bin']):
-                    raise RuntimeError('Root directory output missing')
-                (out / 'result.json').write_text(json.dumps({'status': 'PASS', 'commands': ['ls /', 'echo M1P8_OK', 'cat /init'],
-                    'termination': 'host terminated after shell assertions; no guest halt claimed'}, indent=2) + '\n')
+                if '#!/bin/sh' not in text[init_start:].splitlines():
+                    raise RuntimeError('Missing /init contents')
                 assets = [firmware, elf, kernel, dtb,
-                          root / 'npc/verif/build/linux-initramfs/nemu-p8/initramfs.cpio.gz',
+                          a.initramfs_out.resolve() / 'initramfs.cpio.gz',
                           root / 'nemu/build/riscv64-nemu-interpreter',
                           root / 'npc/verif/build/linux-kernel/nemu/arch/riscv/boot/Image',
                           root / 'npc/verif/build/linux-initramfs/nemu/initramfs.cpio.gz']
                 configs = {'nemu.config': root/'nemu/.config',
-                           'kernel.config': root/'npc/verif/build/linux-kernel/nemu-p8/.config',
-                           'opensbi.config': out/'opensbi/platform/generic/kconfig/.config'}
+                           'kernel.config': a.kernel_out.resolve() / '.config',
+                           'opensbi.config': opensbi / 'kconfig/.config'}
                 for name, source in configs.items():
                     shutil.copyfile(source, out/name)
                     assets.append(out/name)
@@ -101,7 +109,6 @@ try:
                             'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
                             for path in assets}
                 (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-                print(f'Linux native shell PASS: {log_path}')
                 break
             if proc.poll() is not None:
                 raise RuntimeError(f'NEMU exited {proc.returncode}: inspect {log_path}')
@@ -118,3 +125,11 @@ finally:
             proc.wait()
     os.close(fd)
     fifo.unlink()
+
+# Publish success only after the evidence and process cleanup are complete.
+if not a.interactive:
+    result = {'status': 'PASS', 'commands': ['ls / && echo M1P8_OK', 'cat /init && echo M1P8_DONE'],
+              'termination': 'host terminated after shell assertions; no guest halt claimed'}
+    (out / 'result.json.tmp').write_text(json.dumps(result, indent=2) + '\n')
+    (out / 'result.json.tmp').replace(out / 'result.json')
+    print(f'Linux native shell PASS: {log_path}')

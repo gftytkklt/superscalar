@@ -10,14 +10,14 @@
 | NPC 对 NEMU | [riscv64-ref_defconfig](configs/riscv64-ref_defconfig) 选择共享库、静态内存、关闭设备。NPC 选 `DIFF=1` | [三参 regcpy](src/cpu/difftest/ref.c) 传 32 个 GPR 和 PC，普通指令对比执行前 PC、执行后 GPR。设备访问可跳过，不直接核对内存、CSR、特权状态或多核可见性。只有关闭设备的构建才在 `0xa0000000` 注册 SDRAM。 |
 | NEMU 对外部参考 | [Kconfig](Kconfig) 启用 `DIFFTEST` 后 RISC-V 默认选择 Spike | [二参 regcpy](src/cpu/difftest/dut.c) 用于另一套接口。使用前须核准参考适配器、ISA、错位策略及镜像。 |
 
-**现存默认二进制需要重新配对。** 当前源码的 `difftest_raise_intr` 会写回目标 PC，NPC 会显式调用 `difftest_init(0)`。本地旧 REF（SHA-256 前缀 `2ae21a86`）未写回 PC，旧宿主（`a9a2f8b7`）未保证传入 0。应从对应源码隔离重建两端，验证端口、注入后的第一条指令及 PC/GPR 注错拒绝。当前 NPC 只解析中断注入符号，未调用该接口。[二进制定位和只读复核方法](../npc/verif/records/process/system_review_20261212/simulator/README.md#elf-pair)
+**旧二进制已隔离。** [修复与复测](../npc/verif/records/process/system_repairs_20261212/README.md)记录本地新组合。 当前源码的 `difftest_raise_intr` 会写回目标 PC，NPC 会显式调用 `difftest_init(0)`。本地旧 REF（SHA-256 前缀 `2ae21a86`）未写回 PC，旧宿主（`a9a2f8b7`）未保证传入 0。应从对应源码隔离重建两端，验证端口、注入后的第一条指令及 PC/GPR 注错拒绝。当前 NPC 只解析中断注入符号，未调用该接口。[二进制定位和只读复核方法](../npc/verif/records/process/system_review_20261212/simulator/README.md#elf-pair)
 
 ## 源码和恢复条件
 
 - [RV64 解码](src/isa/riscv32/inst.c) 包括整数、乘除、A 扩展 W/D、CSR、FENCE 与 FENCE.I。[特权和异常](src/isa/riscv32/system/intr.c) 覆盖 M/S/U 子集，[Sv39](src/isa/riscv32/system/mmu.c) 用软件页表遍历。部分非法编码仍进入宿主 INV，EBREAK 用作测试终点。当前模型按单 hart 串行解释，无法验证跨核内存顺序。
 - [选源规则](src/isa/filelist.mk) 读取 `src/isa/$(GUEST_ISA)`。本地目录软链接 `src/isa/riscv64 -> riscv32` 未由根仓跟踪。冷启动先在 `nemu/` 核对 `readlink src/isa/riscv64` 和目标文件。仅当该项缺失时，可在还原用工作副本中执行 `ln -s riscv32 src/isa/riscv64`。不要覆盖已有目录。
 - 确认生成配置中 `CONFIG_ISA_riscv=y`、`CONFIG_RV64=y`、`CONFIG_ISA="riscv64"` 且未开启 RVE。[旧 AM 配置](configs/riscv64-am_defconfig) 使用已失效的 `CONFIG_ISA_riscv64`，不能据文件名推断运行于 RV64。当前工作树未见 x86 ISA 目录，其他 ISA 不作为本次基线。
-- [M1 测试入口](tests/) 覆盖特权、原子、Sv39、设备及 REF。[P9 脚本](tests/m1_p9_ref.py) 复用已构建的 NPC，不能单靠它更新宿主或验收上述注入路径。
+- [M1 测试入口](tests/) 覆盖特权、原子、Sv39、设备及 REF。[P9 脚本](tests/m1_p9_ref.py) 复用已构建的 NPC，可用 `--npc` 选择独立模型，包含 IRQ 后 PC 与处理指令检查。该脚本不重建宿主。
 
 ## 上游项目历史简介
 

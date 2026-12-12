@@ -22,18 +22,29 @@ def main():
     ap.add_argument("--no-plot", action="store_true")
     args = ap.parse_args()
 
-    data = np.genfromtxt(args.csv, delimiter=",", names=True)
+    data = np.atleast_1d(np.genfromtxt(args.csv, delimiter=",", names=True))
     if data.size == 0:
         print("空 CSV", file=sys.stderr)
         return 1
+    columns = "cycle retire deliver decode exu ifu_miss lsu bubble mem csr branch compute other lsu_lat st_lat".split()
+    if data.dtype.names != tuple(columns):
+        ap.error("不符合 PERF_CTR_TRACE 表头")
+    for name in columns:
+        a = data[name]
+        if not np.isfinite(a).all() or (a != np.floor(a)).any() or (np.diff(a, prepend=0) < 0).any():
+            ap.error(f"{name} 包含非法数值或出现回退")
+    if (data["decode"] != sum(data[k] for k in ("mem", "csr", "branch", "compute", "other"))).any():
+        ap.error("译码类别不守恒")
     n = len(data["cycle"])
     cyc, ret = data["cycle"], data["retire"]
     dcyc = np.diff(cyc, prepend=0.0)
     dret = np.diff(ret, prepend=0.0)
-    ipc = np.divide(dret, dcyc, out=np.zeros(n), where=dcyc > 0)
-    smooth = max(1, args.smooth)
-    kern = np.ones(smooth) / smooth
-    ipc_s = np.convolve(ipc, kern, mode="same")
+    if (dcyc <= 0).any() or (dret > dcyc).any():
+        ap.error("快照周期不递增或 WB 速率超过单发射上限")
+    ipc = dret / dcyc
+    smooth = min(n, max(1, args.smooth))
+    kern = np.ones(smooth)
+    ipc_s = np.convolve(dret, kern, mode="same") / np.convolve(dcyc, kern, mode="same")
     overall_ipc = ret[-1] / cyc[-1] if cyc[-1] else 0
 
     dmis = np.diff(data["ifu_miss"], prepend=0.0) / np.maximum(dcyc, 1)
@@ -44,7 +55,7 @@ def main():
     dot = np.diff(data["other"], prepend=0.0) / np.maximum(dcyc, 1)
     dcsr = np.diff(data["csr"], prepend=0.0) / np.maximum(dcyc, 1)
 
-    print(f"# trace={args.csv}  points={n}  cycles={cyc[-1]:,.0f}  retire={ret[-1]:,.0f}  IPC={overall_ipc:.4f}")
+    print(f"# 仅截至最后快照 trace={args.csv}  points={n}  cycles={cyc[-1]:,.0f}  retire={ret[-1]:,.0f}  IPC={overall_ipc:.4f}")
     print(f"# interval IPC: mean={ipc.mean():.4f} p50={np.percentile(ipc,50):.4f} "
           f"p90={np.percentile(ipc,90):.4f} max={ipc.max():.4f}")
     print(f"# fetch-wait(ifu_miss)/cyc: mean={dmis.mean():.3f}  bubble/cyc: mean={dbub.mean():.3f} "
@@ -53,8 +64,8 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "ctr_trace_summary.md"), "w") as f:
-        f.write(f"# trace={args.csv} points={n} cycles={cyc[-1]:,.0f} retire={ret[-1]:,.0f} IPC={overall_ipc:.4f}\n\n")
-        f.write("| interval(万周期) | Δcycles | Δretire | IPC | ifu_miss/cyc | bubble/cyc |\n|---|---|---|---|---|---|\n")
+        f.write(f"# 仅截至最后快照 trace={args.csv} points={n} cycles={cyc[-1]:,.0f} retire={ret[-1]:,.0f} IPC={overall_ipc:.4f}\n\n")
+        f.write("| 区间编号 | Δcycles | Δretire | IPC | ifu_miss/cyc | bubble/cyc |\n|---|---|---|---|---|---|\n")
         for i in range(n):
             f.write(f"| {i+1} | {dcyc[i]:,.0f} | {dret[i]:,.0f} | {ipc[i]:.4f} | {dmis[i]:.3f} | {dbub[i]:.3f} |\n")
 
@@ -74,7 +85,7 @@ def main():
         ax[0, 1].plot(x, ipc, lw=0.6, color="lightgray", label="per-interval IPC")
         ax[0, 1].plot(x, ipc_s, lw=1.2, color="tab:red", label=f"IPC (rolling {smooth})")
         ax[0, 1].axhline(overall_ipc, ls="--", lw=1.0, color="black", label=f"overall IPC={overall_ipc:.4f}")
-        ax[0, 1].set(title="IPC over time (interval = 100k cycles)", xlabel="cycles (M)", ylabel="IPC")
+        ax[0, 1].set(title="IPC over sampled intervals", xlabel="cycles (M)", ylabel="IPC")
         ax[0, 1].legend(fontsize=8)
         ax[0, 1].grid(alpha=0.3)
 

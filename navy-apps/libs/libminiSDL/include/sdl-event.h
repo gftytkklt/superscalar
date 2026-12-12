@@ -20,7 +20,9 @@ enum SDL_Keys {
 enum SDL_EventType {
   SDL_KEYDOWN,
   SDL_KEYUP,
+  // Keep miniSDL's compact numbering and SDL 1.2's eight user event slots.
   SDL_USEREVENT,
+  SDL_NUMEVENTS = SDL_USEREVENT + 8,
 };
 
 #define SDL_EVENTMASK(ev_type) (1u << (ev_type))

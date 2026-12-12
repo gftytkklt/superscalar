@@ -46,7 +46,7 @@ VSRC += $(abspath ./verif/perf/dcache_axi_probe.sv)
 CSRC = $(shell find $(abspath ./csrc) -name "*.cpp")
 
 BUILD_DIR = ./build
-INC_PATH ?= $(NPC_HOME)/csrc/include
+INC_PATH ?= $(abspath ./csrc/include)
 
 # ---- NVBoard（阶段 J0，WITH_SDL=1 时接入）----
 NVBOARD_HOME ?= $(abspath ../nvboard)
@@ -77,8 +77,8 @@ LDFLAGS += $(if $(filter 1,$(WITH_SDL_B)),$(NVBOARD_ARCHIVE) $(shell sdl2-config
 OBJ_DIR = $(BUILD_DIR)/obj_dir
 BIN = $(BUILD_DIR)/$(TOPNAME)
 
-OBJS = $(CSRC:%.cpp=$(OBJ_DIR)/%.o)
--include $(OBJS:.o=.d)
+# The generated sub-make sees its .d files only once this top-level rule runs.
+HOST_HEADERS := $(shell find $(abspath ./csrc) -name "*.h" -o -name "*.hpp")
 
 # verilator flag
 TOPNAME = ysyxSoCFull
@@ -135,13 +135,13 @@ CFLAGS += -DTOP_NAME="\"V$(TOPNAME)\""
 BUILD_CFG = $(BUILD_DIR)/.build_cfg
 $(BUILD_CFG): FORCE
 	@mkdir -p $(BUILD_DIR)
-	@printf 'DIFF=%s\nWAVE=%s\nWITH_TRACE=%s\nWITH_SDL=%s\nPERF=%s\nDEBUG_APBDLY=%s\nPERF_R426=%s\nPERF_R45=%s\n' '$(DIFF_B)' '$(WAVE_B)' '$(WITH_TRACE_B)' '$(WITH_SDL_B)' '$(PERF_B)' '$(DEBUG_APBDLY_B)' '$(PERF_R426_B)' '$(PERF_R45_B)' > $@.tmp
+	@printf 'DIFF=%s\nWAVE=%s\nWITH_TRACE=%s\nWITH_SDL=%s\nPERF=%s\nDEBUG_APBDLY=%s\nDEBUG_AXIDLY=%s\nPERF_R426=%s\nPERF_R45=%s\n' '$(DIFF_B)' '$(WAVE_B)' '$(WITH_TRACE_B)' '$(WITH_SDL_B)' '$(PERF_B)' '$(DEBUG_APBDLY_B)' '$(DEBUG_AXIDLY_B)' '$(PERF_R426_B)' '$(PERF_R45_B)' > $@.tmp
 	@cmp -s $@ $@.tmp || cp $@.tmp $@
 	@rm -f $@.tmp
 FORCE:
 .PHONY: FORCE
 
-$(BIN): $(VSRC) $(CSRC) $(BUILD_CFG)
+$(BIN): $(VSRC) $(CSRC) $(HOST_HEADERS) Makefile $(BUILD_CFG)
 	@rm -rf $(OBJ_DIR)
 	$(VERILATOR) $(VERILATOR_CFLAGS) \
 		-top $(TOPNAME) $(VSRC) $(CSRC) \
@@ -155,6 +155,7 @@ RUNARGS := $(BIN) $(IMG)
 DIFF_NEMU = $(NEMU_HOME)/build/riscv64-nemu-interpreter-so
 
 RUNARGS += $(DIFF_NEMU)
+NPC_EXEC = $(RUNARGS)
 
 #original makefile
 
@@ -200,7 +201,7 @@ sim: $(BIN)
 	$(call git_commit, "sim RTL") # DO NOT REMOVE THIS LINE!!!
 	@echo "Running $(CSRC)"
 	@rm -f $(BUILD_DIR)/soc.vcd    # 每次 run 前清理旧波形，避免残留大文件误导
-	@$(RUNARGS)
+	@$(NPC_EXEC)
 	@if [ "$(WAVE_ON)" != "1" ] && [ -f $(BUILD_DIR)/soc.vcd ]; then \
 		rm -f $(BUILD_DIR)/soc.vcd; \
 		echo "waveform: removed $(BUILD_DIR)/soc.vcd (WAVE_ON!=1, 如需波形: 先 WAVE=1 重建再 WAVE_ON=1 运行)"; \

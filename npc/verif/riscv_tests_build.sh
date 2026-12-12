@@ -13,16 +13,28 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 RT=${RT_DIR:-$ROOT/am-kernels/tests/riscv-tests}
 TARGET=${1:-npc}
+case "$TARGET" in npc|nemu) ;; *) echo "usage: $0 [nemu|npc] [tests...]" >&2; exit 1;; esac
 shift || true
 CC=${CC:-riscv64-unknown-elf-gcc}
 OBJCOPY=${OBJCOPY:-riscv64-unknown-elf-objcopy}
 CFLAGS_COMMON="-march=rv64g -mabi=lp64d -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -DRVTEST_ADAPTED"
 
 [ -d "$RT/env/p" ] || { echo "[build] 找不到 riscv-tests: $RT（先 clone + submodule update）"; exit 1; }
-python3 "$HERE/riscv_tests_patch_env.py" "$RT" >/dev/null
+# Adapt only a private header copy. Direct builds retain their historical output.
+OUT=${RVTEST_OUT:-$RT/isa/$TARGET}
+mkdir -p "$OUT"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -p "$scratch/env/p"
+cp "$RT/env/encoding.h" "$scratch/env/"
+cp "$RT/env/p/riscv_test.h" "$scratch/env/p/"
+python3 "$HERE/riscv_tests_patch_env.py" "$scratch" >/dev/null
+if [ -n "${RVTEST_HEADER_HASH:-}" ]; then
+  sha256sum "$scratch/env/p/riscv_test.h" | cut -d ' ' -f 1 > "$RVTEST_HEADER_HASH"
+fi
 
 # NPC 链接脚本（对齐 AM linker-soc 布局；本地生成，避免改 env submodule 里的文件）
-LD_NPC="$HERE/riscv_tests_link_npc.ld"
+LD_NPC="$scratch/riscv_tests_link_npc.ld"
 case "$TARGET" in
   nemu) LD="$RT/env/p/link.ld"; EXTRA="";;
   npc)
@@ -58,14 +70,14 @@ EOF
   *) echo "usage: $0 [nemu|npc] [tests...]"; exit 1;;
 esac
 
-OUT="$RT/isa/$TARGET"
-mkdir -p "$OUT"
 list=()
 if [ $# -gt 0 ]; then
   for n in "$@"; do
+    found=0
     for d in rv64ui rv64um; do
-      [ -f "$RT/isa/$d/$n.S" ] && list+=("$d/$n.S")
+      [ -f "$RT/isa/$d/$n.S" ] && { list+=("$d/$n.S"); found=1; }
     done
+    [ "$found" = 1 ] || { echo "unknown test: $n" >&2; exit 1; }
   done
 else
   for d in rv64ui rv64um; do
@@ -78,7 +90,7 @@ for rel in "${list[@]}"; do
   d=$(dirname "$rel"); n=$(basename "$rel" .S)
   out="$OUT/$d-p-$n"
   # shellcheck disable=SC2086
-  $CC $CFLAGS_COMMON $EXTRA -I"$RT/env/p" -I"$RT/isa/macros/scalar" -T"$LD" "$RT/isa/$rel" -o "$out"
+  $CC $CFLAGS_COMMON $EXTRA -I"$scratch/env/p" -I"$RT/env/p" -I"$RT/isa/macros/scalar" -T"$LD" "$RT/isa/$rel" -o "$out"
   $OBJCOPY -O binary "$out" "$out.bin"
 done
 echo "[build] TARGET=$TARGET 共 ${#list[@]} 个测试 -> $OUT"

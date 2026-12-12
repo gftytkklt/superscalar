@@ -28,18 +28,26 @@ int main(void) {
   init_proc(); init_irq(); CHECK(load_count == 4);
   Context *ctx = event(EVENT_YIELD, &boot_context);
   CHECK(current == loaded[0] && ctx == &contexts[0]);
-  ctx = event(EVENT_IRQ_TIMER, ctx); CHECK(current == loaded[3]);
-  ctx = event(EVENT_IRQ_TIMER, ctx); CHECK(current == loaded[0]);
+  // The initial yield consumed dispatch #1. Switch the foreground at the
+  // boundary and check every slot, including the return from hello.
   int keys[] = {AM_KEY_F2, AM_KEY_F3, AM_KEY_F1};
   int targets[] = {1, 2, 0};
+  Context saved[3] = {0};
   for (int i = 0; i < 3; i++) {
+    for (int slot = 2; slot <= 98; slot++) {
+      ctx = event(EVENT_IRQ_TIMER, ctx);
+      CHECK(current == fg_pcb && ctx == current->cp);
+    }
     PCB *before = current;
     key = keys[i]; char buf[64];
     CHECK(events_read(buf, 0, sizeof(buf)) == 0);
     CHECK(current == before && fg_pcb == loaded[targets[i]]);
-    ctx = event(EVENT_IRQ_TIMER, ctx); CHECK(current == fg_pcb);
-    ctx = event(EVENT_IRQ_TIMER, ctx); CHECK(current == loaded[3]);
-    ctx = event(EVENT_IRQ_TIMER, ctx); CHECK(current == fg_pcb);
+    ctx = event(EVENT_IRQ_TIMER, &saved[i]);  // #99
+    CHECK(before->cp == &saved[i] && current == fg_pcb && ctx == current->cp);
+    ctx = event(EVENT_IRQ_TIMER, ctx);     // #100
+    CHECK(current == loaded[3] && ctx == &contexts[3]);
+    ctx = event(EVENT_IRQ_TIMER, ctx);     // next #1
+    CHECK(current == fg_pcb && ctx == current->cp);
   }
-  puts("nanos-lite actual IRQ/events/scheduler: FG/hello + F2/F3/F1 PASS");
+  puts("nanos-lite actual IRQ/events/scheduler: FG/hello 99:1 + F2/F3/F1 PASS");
 }

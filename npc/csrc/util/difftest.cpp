@@ -1,7 +1,7 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <cassert>
+#include <cstdlib>
 #include <common.h>
 #include <difftest.h>
 
@@ -19,25 +19,28 @@ void (*nemu_difftest_exec)(uint64_t n) = NULL;
 void (*nemu_difftest_raise_intr)(uint64_t NO) = NULL;
 void (*nemu_difftest_ref_display)() = NULL;
 
-void init_difftest(char *ref_so_file, long img_size, uint8_t* mem, uint64_t *cpu_gpr){
-    void *handle = dlopen(ref_so_file, RTLD_LAZY);
-    if(!handle){
-        printf("dlopen %s failed\n", ref_so_file);
-        assert(0);
+template <typename Fn>
+static Fn required_symbol(void *handle, const char *name) {
+    void *symbol = dlsym(handle, name);
+    if (!symbol) {
+        fprintf(stderr, "missing REF symbol: %s\n", name);
+        exit(2);
     }
-    nemu_difftest_memcpy = (void (*)(uint64_t, void*, size_t, bool))dlsym(handle, "difftest_memcpy");
-    assert(nemu_difftest_memcpy);
-    nemu_difftest_regcpy = (void (*)(void*, bool, bool))dlsym(handle, "difftest_regcpy");
-    assert(nemu_difftest_regcpy);
-    nemu_difftest_exec = (void (*)(uint64_t))dlsym(handle, "difftest_exec");
-    assert(nemu_difftest_exec);
-    nemu_difftest_raise_intr = (void (*)(uint64_t))dlsym(handle, "difftest_raise_intr");
-    assert(nemu_difftest_raise_intr);
-    void(*nemu_difftest_init)(int) = (void (*)(int))dlsym(handle, "difftest_init");
-    assert(nemu_difftest_init);
-    void (*nemu_difftest_ref_display)(void) = (void (*)())dlsym(handle, "difftest_ref_display");
-    assert(nemu_difftest_ref_display);
-    // printf("difftest link end\n");
+    return reinterpret_cast<Fn>(symbol);
+}
+
+void init_difftest(char *ref_so_file, long img_size, uint8_t* mem, uint64_t *cpu_gpr){
+    void *handle = dlopen(ref_so_file, RTLD_NOW | RTLD_LOCAL);
+    if(!handle){
+        fprintf(stderr, "dlopen %s failed: %s\n", ref_so_file, dlerror());
+        exit(2);
+    }
+    nemu_difftest_memcpy = required_symbol<decltype(nemu_difftest_memcpy)>(handle, "difftest_memcpy");
+    nemu_difftest_regcpy = required_symbol<decltype(nemu_difftest_regcpy)>(handle, "difftest_regcpy");
+    nemu_difftest_exec = required_symbol<decltype(nemu_difftest_exec)>(handle, "difftest_exec");
+    nemu_difftest_raise_intr = required_symbol<decltype(nemu_difftest_raise_intr)>(handle, "difftest_raise_intr");
+    nemu_difftest_ref_display = required_symbol<decltype(nemu_difftest_ref_display)>(handle, "difftest_ref_display");
+    auto nemu_difftest_init = required_symbol<void (*)(int)>(handle, "difftest_init");
     nemu_difftest_init(0);
     nemu_difftest_memcpy(FLASH_BASE, mem, img_size, DIFFTEST_TO_REF);
     for(int i = 0;i<32;i++){

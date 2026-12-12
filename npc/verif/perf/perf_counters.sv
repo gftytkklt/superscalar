@@ -12,15 +12,16 @@
 //   ifu_fetch   : IFU 取到指令（有效）         = decode_总（每条被真正取入并译码执行的指令，
 //                   与 bubble 取指区分）；用于与动态指令数/译码总数的一致性对照；
 //   lsu_data    : LSU 取到数据                 = cache 返回读数据（I_mem_rd_data_valid 上升拍）；
-//   exu_compute : EXU 完成计算                 = ALU 完成一次计算（alu_out_valid 上升拍）；
-//   retire      : 动态指令数                   = WB 提交（difftest_valid），一致性基准。
+//   exu_compute : EXU 完成计算                 = 真实指令由 EX 交付 MEM；
+//   retire      : 动态指令数                   = WB 事件（difftest_valid），含陷入。
 //
-// 一致性检查（讲义）：decode_总 == ifu_fetch == retire；若 ifu_deliver 更大则说明存在
-// 分支/跳转引起的"冲刷取指"（差 ≈ bubble 数），属微结构代价，应单独归因，非计数器错误。
+// 终止时未排空，必须计入取指槽、流水寄存器和 fence.i 丢弃的响应。
 // ============================================================================
 module perf_counters #(
 )(
   input I_clk, I_rst,
+  input I_mem_ready, IF_slot, IF_ID_full, IF_discard,
+  input EX_MEM_full, EX_MEM_bubble, ebreak,
   input I_inst_valid,              // IFU 指令有效（cpu_core 端口）
   input I_mem_rd_data_valid,       // 读数据有效（cpu_core 端口）
   input I_mem_wr_data_valid,       // store 完成(bvalid)（cpu_core 端口）
@@ -38,9 +39,6 @@ module perf_counters #(
   input [8:0] mem_rstrb,
   input csr_wen, csr_mret, csr_intr,
   input reg_wen,
-  input [31:0] MEM_WB_inst,
-  input MEM_WB_valid,
-  input [31:0] MEM_WB_pc,          // 提交 PC（= 该指令取指 PC）
   input difftest_valid,
   // B4-Q2 停顿/分支细分计数器输入（均为 cpu_core 内部信号，只读）
   input I_IF_ID_stall,                              // ID 停顿（load-use/M-D/intr 组合）
@@ -63,7 +61,7 @@ module perf_counters #(
     input longint unsigned other, input longint unsigned lsu_lat, input longint unsigned st_lat);
   localparam SNAP_CYCLES = 32'd100000;   // 快照间隔（周期）
   reg [31:0] snap_cyc;
-  reg [63:0] c_deliver, c_lsu, c_exu, c_ret, c_decode_total;
+  reg [63:0] c_discard, c_deliver, c_lsu, c_exu, c_ret, c_decode_total;
   reg [63:0] c_mem, c_csr, c_branch, c_compute, c_other, c_bubble;
   reg [63:0] c_cycles, c_ifu_miss, c_lsu_lat_total, c_mul_cycles, c_st_lat_total;
   // B4-Q2 计数器
@@ -71,13 +69,15 @@ module perf_counters #(
   reg lduse_pend, mdu_pend;
   reg [63:0] st_pend_len; reg st_pend;
   // 访存地址区域分类（在 load/store 请求拍采样 O_mem_addr）
-  reg [63:0] rd_sram, rd_psram, rd_flash, rd_rdonly, st_sram, st_psram, st_mmio;
+  reg [63:0] rd_sram, rd_psram, rd_flash, rd_sdram, rd_mmio;
+  reg [63:0] st_sram, st_psram, st_mmio, st_sdram, st_flash;
+  wire read_req = EX_MEM_mem_rd_en && I_mem_ready;
+  wire write_req = O_mem_wen && I_mem_ready;
   wire [31:0] a = O_mem_addr;
   wire is_sram   = (a >= 32'h0f000000) && (a <  32'h0f002000);
   wire is_psram  = (a >= 32'h80000000) && (a <  32'h80400000);
   wire is_flash  = (a >= 32'h30000000) && (a <  32'h40000000);
   wire is_sdram  = (a >= 32'ha0000000) && (a <  32'ha8000000);
-  wire is_cacheable = is_psram || is_flash || is_sdram;
 
   wire decode_ev = IF_ID_valid && ID_EX_allowin && !IF_ID_bubble;
   wire decode_bubble = IF_ID_valid && ID_EX_allowin && IF_ID_bubble;
@@ -94,17 +94,18 @@ module perf_counters #(
   reg [63:0] ld_pend_len; reg ld_pend;      // 单 load 在途周期计数
   always @(posedge I_clk) begin
     if (I_rst) begin
-      c_deliver<=0; c_lsu<=0; c_exu<=0; c_ret<=0; c_decode_total<=0;
+      c_discard<=0; c_deliver<=0; c_lsu<=0; c_exu<=0; c_ret<=0; c_decode_total<=0;
       c_mem<=0; c_csr<=0; c_branch<=0; c_compute<=0; c_other<=0; c_bubble<=0;
       c_cycles<=0; c_ifu_miss<=0; c_lsu_lat_total<=0; c_mul_cycles<=0; c_st_lat_total<=0;
       ld_pend<=0; ld_pend_len<=0; st_pend<=0; st_pend_len<=0; snap_cyc<=0;
       c_lduse_cyc<=0; c_lduse_ev<=0; c_mdu_ev<=0; c_br_taken<=0; c_br_ntaken<=0;
       c_jal<=0; c_jalr<=0; lduse_pend<=0; mdu_pend<=0;
-      rd_sram<=0; rd_psram<=0; rd_flash<=0; rd_rdonly<=0; st_sram<=0; st_psram<=0; st_mmio<=0;
+      rd_sram<=0; rd_psram<=0; rd_flash<=0; rd_sdram<=0; rd_mmio<=0; st_sdram<=0; st_flash<=0; st_sram<=0; st_psram<=0; st_mmio<=0;
     end else begin
       c_cycles <= c_cycles + 64'd1;
+      if (IF_discard) c_discard <= c_discard + 64'd1;
       if (I_inst_valid)        c_deliver <= c_deliver + 64'd1;
-      if (I_mem_rd_data_valid) c_lsu     <= c_lsu     + 64'd1;
+      if (ld_pend && I_mem_rd_data_valid) c_lsu     <= c_lsu     + 64'd1;
       if (O_pc_valid && !I_inst_valid) c_ifu_miss <= c_ifu_miss + 64'd1; // 取指在等 icache（供给缺口）
       // M/D 占用 EX 周期（修正：旧口径用 ID_EX_alu_multicycle 接受脉冲，恒 0，漏计 M/D）
       if (mdu_busy) c_mul_cycles <= c_mul_cycles + 64'd1;
@@ -138,42 +139,44 @@ module perf_counters #(
           default: ;
         endcase
       end
-      // LSU 平均访存延迟：从 load 请求发出(EX_MEM_mem_rd_en)到数据返回(I_mem_rd_data_valid)
-      if (EX_MEM_mem_rd_en && !ld_pend) begin ld_pend <= 1; ld_pend_len <= 0; end
-      else if (ld_pend) ld_pend_len <= ld_pend_len + 64'd1;
+      // 单笔在途，按请求握手计时。先完成旧事务，再接收同拍新事务。
       if (ld_pend && I_mem_rd_data_valid) begin
         c_lsu_lat_total <= c_lsu_lat_total + ld_pend_len + 64'd1;
         ld_pend <= 0;
       end
-      // store 完成延迟：O_mem_wen(store 请求) -> I_mem_wr_data_valid(bvalid)
-      if (O_mem_wen && !st_pend) begin st_pend <= 1; st_pend_len <= 0; end
-      else if (st_pend) st_pend_len <= st_pend_len + 64'd1;
+      if (read_req) begin ld_pend <= 1; ld_pend_len <= 0; end
+      else if (ld_pend) ld_pend_len <= ld_pend_len + 64'd1;
       if (st_pend && I_mem_wr_data_valid) begin
         c_st_lat_total <= c_st_lat_total + st_pend_len + 64'd1;
         st_pend <= 0;
       end
-      // cachesim trace：取指按"icache 接受请求"逐次记录（与 ICACHE_STAT 口径一致；含被冲刷
-      // 的 bubble 取指），load/store 各记录 1 次（与 rd/st_region 口径一致）
+      if (write_req) begin st_pend <= 1; st_pend_len <= 0; end
+      else if (st_pend) st_pend_len <= st_pend_len + 64'd1;
+      // F 记录接受的取指（含未退休请求），R/W 只记 dcache 接受拍。
       if (O_pc_valid && I_pc_ready) csim_ifetch(O_pc);
-      if (EX_MEM_mem_rd_en) csim_dread(O_mem_addr);
-      if (O_mem_wen) csim_dwrite(O_mem_addr);
+      if (read_req) csim_dread(O_mem_addr);
+      if (write_req) csim_dwrite(O_mem_addr);
       // 性能计数器周期快照（讲义"性能计数器的trace"；SNAP_CYCLES 一行 CSV，环境变量门控）
-      if (snap_cyc == SNAP_CYCLES - 1) begin
-        snap_cyc <= 32'd0;
+      snap_cyc <= (snap_cyc == SNAP_CYCLES - 1) ? 32'd0 : snap_cyc + 32'd1;
+      // 计数器均在本拍更新前采样，窗口对应恰好完成的整 N 拍。
+      if (snap_cyc == 0 && c_cycles != 0) begin
         ctr_snap(c_cycles, c_ret, c_deliver, c_decode_total, c_exu, c_ifu_miss, c_lsu, c_bubble,
                  c_mem, c_csr, c_branch, c_compute, c_other, c_lsu_lat_total, c_st_lat_total);
-      end else snap_cyc <= snap_cyc + 32'd1;
+      end
       // 区域分类（load 请求 / store 请求拍）
-      if (EX_MEM_mem_rd_en) begin
+      if (read_req) begin
         if (is_psram) rd_psram <= rd_psram + 64'd1;
         else if (is_flash) rd_flash <= rd_flash + 64'd1;
-        else if (is_sdram) rd_rdonly <= rd_rdonly + 64'd1;
+        else if (is_sdram) rd_sdram <= rd_sdram + 64'd1;
         else if (is_sram) rd_sram <= rd_sram + 64'd1;
+        else rd_mmio <= rd_mmio + 64'd1;
       end
-      if (O_mem_wen) begin
+      if (write_req) begin
         if (is_psram) st_psram <= st_psram + 64'd1;
         else if (is_sram) st_sram <= st_sram + 64'd1;
-        else if (!is_cacheable) st_mmio <= st_mmio + 64'd1;
+        else if (is_sdram) st_sdram <= st_sdram + 64'd1;
+        else if (is_flash) st_flash <= st_flash + 64'd1;
+        else st_mmio <= st_mmio + 64'd1;
       end
     end
   end
@@ -186,49 +189,47 @@ module perf_counters #(
     if (I_rst) cyc <= 32'd0;
     else cyc <= (cyc == DUMP_CYCLES - 1) ? 32'd0 : cyc + 32'd1;
   end
-  always @(posedge I_clk) if (!I_rst && (cyc == DUMP_CYCLES - 1)) begin
+  always @(posedge I_clk) if (!I_rst && cyc == 0 && c_cycles != 0) begin
     $display("PERF[snap @ %0d]: cycles=%0d deliver=%0d decode=%0d retire=%0d lsu=%0d exu=%0d | ifu_miss=%0d mul_cyc=%0d lsu_lat=%0d | mem=%0d csr=%0d branch=%0d compute=%0d other=%0d bubble=%0d",
-      cyc, c_cycles, c_deliver, c_decode_total, c_ret, c_lsu, c_exu,
+      c_cycles, c_cycles, c_deliver, c_decode_total, c_ret, c_lsu, c_exu,
       c_ifu_miss, c_mul_cycles, c_lsu_lat_total,
       c_mem, c_csr, c_branch, c_compute, c_other, c_bubble);
   end
 
   // ---- 一致性自检（counter 正确性校验）----
-  // 不变式：decode_total == retire == exu；各类别和 == decode_total；
-  //         ifu_deliver - decode == bubble（被冲刷的取指槽）。
-  // 仅在计数逻辑正确时成立；若 fail 说明计数信号选错或被 held-valid 污染。
+  // 在 WB 终止沿采样更新前的各级状态。已返回未译码的指令仍可能在
+  // pc_e 和 IF_ID 各占一槽，不以任意 ±N 阈值放宽守恒检查。
   wire [63:0] cat_sum = c_mem + c_csr + c_branch + c_compute + c_other;
-  wire [63:0] deliver_minus_decode = (c_deliver >= c_decode_total) ? (c_deliver - c_decode_total) : 0;
-  wire [63:0] retire_full = c_ret + 64'd1; // ebreak 计入
+  wire [63:0] retire_full = c_ret + {63'b0, difftest_valid};
+  wire [63:0] fetch_tail = {63'b0,IF_slot} + {63'b0,IF_ID_full};
+  wire [63:0] ex_tail = {63'b0,I_ID_EX_input_valid && !ID_EX_bubble};
+  wire [63:0] mem_tail = {63'b0,EX_MEM_full && !EX_MEM_bubble};
   always @(posedge I_clk) if (ebreak) begin
-    if (c_decode_total != retire_full) $display("PERF-CHECK FAIL decode!=retire: decode=%0d retire=%0d", c_decode_total, retire_full);
-    else $display("PERF-CHECK OK decode==retire==exu==%0d", c_decode_total);
-    if (c_exu != retire_full) $display("PERF-CHECK FAIL exu!=retire: exu=%0d retire=%0d", c_exu, retire_full);
+    if (!difftest_valid || c_decode_total != retire_full + ex_tail + mem_tail ||
+        c_exu != retire_full + mem_tail)
+      $display("PERF-CHECK FAIL pipeline: decode=%0d exu=%0d retire=%0d ex_tail=%0d mem_tail=%0d",
+        c_decode_total,c_exu,retire_full,ex_tail,mem_tail);
+    else $display("PERF-CHECK OK pipeline: decode=%0d exu=%0d retire=%0d ex_tail=%0d mem_tail=%0d",
+        c_decode_total,c_exu,retire_full,ex_tail,mem_tail);
     if (cat_sum != c_decode_total) $display("PERF-CHECK FAIL cat_sum!=decode: sum=%0d decode=%0d", cat_sum, c_decode_total);
-    else $display("PERF-CHECK OK cat_sum==decode==%0d (mem=%0d branch=%0d compute=%0d other=%0d csr=%0d)", c_decode_total, c_mem, c_branch, c_compute, c_other, c_csr);
-    // deliver - decode 应为 bubble；允许 ±1（尾部一个被取但不计 bubble 的边界取指/复位边沿）。
-    if (deliver_minus_decode > c_bubble + 64'd1) $display("PERF-CHECK FAIL deliver-decode!=bubble: diff=%0d bubble=%0d", deliver_minus_decode, c_bubble);
-    else $display("PERF-CHECK OK deliver-decode≈bubble==%0d", c_bubble);
+    else $display("PERF-CHECK OK cat_sum==decode==%0d", c_decode_total);
+    if (c_deliver != c_decode_total + c_bubble + c_discard + fetch_tail)
+      $display("PERF-CHECK FAIL fetch: deliver=%0d decode=%0d bubble=%0d discarded=%0d tail=%0d",
+        c_deliver,c_decode_total,c_bubble,c_discard,fetch_tail);
+    else $display("PERF-CHECK OK fetch: deliver=%0d decode=%0d bubble=%0d discarded=%0d tail=%0d",
+        c_deliver,c_decode_total,c_bubble,c_discard,fetch_tail);
   end
 
-  // ebreak：MEM_WB_inst == 0x00100073，即 HIT GOOD TRAP 前一拍（retire 中 ebreak 未计入 c_ret）
-  wire ebreak = (MEM_WB_inst == 32'h00100073) && MEM_WB_valid && !I_rst;
   always @(posedge I_clk) if (ebreak) begin
     $display("PERF[ebreak]: cycles=%0d retire=%0d | ifu_deliver=%0d lsu=%0d exu=%0d",
-      c_cycles, c_ret + 64'd1, c_deliver, c_lsu, c_exu);
-    $display("PERF[ebreak]  consistency: decode_total(%0d)==ifu_fetch(%0d)==retire(%0d) ; deliver-decode=%0d (bubble=%0d)",
-      c_decode_total, c_decode_total, c_ret + 64'd1,
-      (c_deliver>c_decode_total)?(c_deliver-c_decode_total):(c_decode_total-c_deliver), c_bubble);
+      c_cycles, retire_full, c_deliver, c_lsu, c_exu);
     $display("PERF[ebreak]  classes: mem=%0d csr=%0d branch=%0d compute=%0d other=%0d bubble=%0d",
       c_mem, c_csr, c_branch, c_compute, c_other, c_bubble);
-    // 注意：按拍累加的 lsu/latency（c_lsu/c_lsu_lat_total/c_st_lat_total）因 O_cpu_rvalid/O_cpu_bvalid
-    // 可保持多拍而**不可信**（真实 load/store 数与延迟见 dcache_stats.sv 的缺失代价/MMIO 延迟 + 区域分类）。
-    $display("PERF[ebreak]  ifu_miss(fetch wait)=%0d  mul_multicycle=%0d  (注意: lsu/latency 已下放到 dcache_stats)",
-      c_ifu_miss, c_mul_cycles);
+    $display("PERF[ebreak]  ifu_miss(fetch wait)=%0d  mul_multicycle=%0d", c_ifu_miss, c_mul_cycles);
     $display("PERF[ebreak]  stalls: lduse(cyc=%0d ev=%0d) mdu_ev=%0d | branches: taken=%0d ntaken=%0d jal=%0d jalr=%0d",
       c_lduse_cyc, c_lduse_ev, c_mdu_ev, c_br_taken, c_br_ntaken, c_jal, c_jalr);
-    $display("PERF[ebreak]  rd_region: psram(heap,cache)=%0d flash(rodata)=%0d sram(.data/.bss+stack,MMIO)=%0d sdram=%0d | st_region: psram=%0d sram=%0d mmio=%0d",
-      rd_psram, rd_flash, rd_sram, rd_rdonly, st_psram, st_sram, st_mmio);
+    $display("PERF[ebreak]  rd_region: psram(heap,cache)=%0d flash(rodata)=%0d sram(.data/.bss+stack,MMIO)=%0d sdram=%0d | st_region: psram=%0d sram=%0d mmio=%0d sdram=%0d flash=%0d | rd_mmio=%0d",
+      rd_psram, rd_flash, rd_sram, rd_sdram, st_psram, st_sram, st_mmio, st_sdram, st_flash, rd_mmio);
   end
 
   final begin
@@ -256,8 +257,10 @@ bind ysyx_22040750_cpu_core perf_counters u_perf (
   .dnpc_sel(dnpc_sel), .mem_wen(mem_wen), .mem_rstrb(mem_rstrb),
   .csr_wen(csr_wen), .csr_mret(csr_mret), .csr_intr(csr_intr),
   .reg_wen(reg_wen),
-  .MEM_WB_inst(MEM_WB_inst), .MEM_WB_valid(MEM_WB_valid),
-  .MEM_WB_pc(MEM_WB_pc),
+  .I_mem_ready(I_mem_ready), .ebreak(simend),
+  .IF_slot(pc_e.slot_valid), .IF_ID_full(IF_ID_input_valid),
+  .IF_discard(pc_e.IF_ready_go && pc_e.IF_valid && !IF_valid),
+  .EX_MEM_full(EX_MEM_input_valid), .EX_MEM_bubble(EX_MEM_bubble),
   .difftest_valid(difftest_valid),
   .I_IF_ID_stall(IF_ID_stall),
   .I_ID_EX_stall(ID_EX_stall), .I_EX_MEM_stall(EX_MEM_stall),

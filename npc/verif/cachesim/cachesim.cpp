@@ -1,11 +1,10 @@
 #include "cachesim.h"
-#include <cstring>
-#include <cstdlib>
+#include <stdexcept>
 
 namespace ysyx {
 
 RegionCost::RegionCost() {
-  // 初值：来自当前 npc sim（microbench test）实测，可被配置覆盖（见 load_params）。
+  // 初值：来自早期 npc sim（microbench test），可通过 RegionCost 覆盖。
   // 已测：PSRAM 读refill 490 / 写refill 657(含脏回写) ；flash 读refill 1309；
   //      SRAM MMIO 直达 ≈8；其它 MMIO ≈4；SDRAM 无样本(暂取≈PSRAM)。
   for (int i=0;i<R_NUM;i++){ base[i]=0; base_w[i]=0; wb[i]=0; mmio[i]=0; }
@@ -17,16 +16,20 @@ RegionCost::RegionCost() {
   hit = 2;
 }
 
+static bool power_of_two(uint64_t n) { return n && !(n & (n - 1)); }
+
 bool make_cache_from_srams(int nsram, bool is_icache, uint64_t want_block,
                            uint32_t want_ways, CacheParams* out, std::string* err) {
-  // 约束：ways*block_bytes == 16*nsram；sets==64；block 为 16 的倍数（整 SRAM 宽度）。
-  uint64_t need = 16ull * nsram;
   if (err) err->clear();
-  if (want_block < 16 || (want_block % 16) != 0) { if (err)*err="block must be >=16 and multiple of 16"; return false; }
+  if (!out || nsram <= 0) { if (err)*err="invalid SRAM count or output"; return false; }
+  if (want_block < 16 || !power_of_two(want_block) || want_block > (1ull << 26)) {
+    if (err) *err="block must be a power of two >=16, with 64 sets in a 32-bit address space";
+    return false;
+  }
   if (want_ways == 0) { if (err)*err="ways must >0"; return false; }
-  // 允许调用方自由指定 block/ways，但必须满足 ways*block==16*nsram；否则报错提示合法组合。
+  const uint64_t need = 16ull * nsram;
   if (want_ways * want_block != need) {
-    if (err) { char b[128]; snprintf(b,sizeof b,"ways*block(=%llu) != 16*nsram(=%llu); try (ways,block) among:",
+    if (err) { char b[128]; snprintf(b,sizeof b,"ways*block(=%llu) != 16*nsram(=%llu)",
       (unsigned long long)(want_ways*want_block),(unsigned long long)need); *err=b; }
     return false;
   }
@@ -38,11 +41,15 @@ bool make_cache_from_srams(int nsram, bool is_icache, uint64_t want_block,
 }
 
 Cache::Cache(const CacheParams& p) : p_(p) {
+  if (!power_of_two(p_.block_bytes) || !power_of_two(p_.sets) ||
+      !p_.ways || p_.block_bytes > (1ull << 32) / p_.sets)
+    throw std::invalid_argument("invalid cache geometry for 32-bit addresses");
   cache_.assign(p_.sets, std::vector<Line>(p_.ways));
-  uint64_t off_bits = 0; { uint64_t b=p_.block_bytes; while(b>1){b>>=1; off_bits++;} }
-  uint64_t set_bits = 0; { uint32_t s=p_.sets; while(s>1){s>>=1; set_bits++;} }
-  set_mask_ = (1u<<set_bits)-1;
-  tag_shift_ = off_bits + set_bits;
+  set_mask_ = p_.sets - 1;
+  offset_bits_ = 0;
+  for (uint64_t b=p_.block_bytes; b>1; b>>=1) ++offset_bits_;
+  tag_shift_ = offset_bits_;
+  for (uint32_t s=p_.sets; s>1; s>>=1) ++tag_shift_;
   hits_=misses_=refill_cycles_=wb_cycles_=mmio_cycles_=direct_cycles_=0;
   mandatory_=capacity_=conflict_=0; rr_ptr_=0;
   for (int i=0;i<R_NUM;i++){ miss_r_[i]=miss_w_[i]=0; }
@@ -76,9 +83,8 @@ uint64_t Cache::access(OpType op, uint32_t addr) {
   // 非缓存区（SRAM / 其它MMIO）：不缓存，直接访问。
   if (r==R_SRAM || r==R_MMIO) { mmio_cycles_ += mmio_cost(addr); return mmio_cost(addr); }
 
-  uint64_t tag = addr >> tag_shift_;
-  uint64_t off_bits=0,b=p_.block_bytes; while(b>1){b>>=1;off_bits++;}
-  uint32_t set = (addr >> off_bits) & set_mask_;
+  uint64_t tag = uint64_t(addr) >> tag_shift_;
+  uint32_t set = (uint64_t(addr) >> offset_bits_) & set_mask_;
 
   std::vector<Line>& s = cache_[set];
   // 命中
@@ -91,31 +97,31 @@ uint64_t Cache::access(OpType op, uint32_t addr) {
   // 缺失
   misses_++;
   if (op==OP_WRITE) miss_w_[r]++; else miss_r_[r]++;
-  bool filled=false;
-  int evict_way=0; bool evict_dirty=false; uint64_t evict_tag=0; bool evict_valid=false;
+  uint64_t wb = 0;
   int empty_way=-1;
   for (int w=0;w<(int)p_.ways;w++) if (!s[w].valid) { empty_way=w; break; }
   if (empty_way>=0) {
     mandatory_++; s[empty_way].tag=tag; s[empty_way].valid=true; s[empty_way].dirty=false;
-    filled=true;
   } else {
     // 替换：与 RTL 对齐（2 路：way0 有效且 way1 无效→填 way1（上面已覆盖），否则换 way0）；
     // ways>2 为 DSE 假设配置，用轮转近似 LRU。
-    evict_way = (p_.ways==2) ? 0 : (int)(rr_ptr_++ % p_.ways);
-    evict_dirty = s[evict_way].dirty; evict_tag=s[evict_way].tag; evict_valid=s[evict_way].valid;
+    int evict_way = (p_.ways==2) ? 0 : (int)(rr_ptr_++ % p_.ways);
     // 3C 近似：替换即计 capacity（冲突/容量不再细分）
     capacity_++;
-    if (evict_dirty && !p_.is_icache) { wb_cycles_ += writeback_cost(addr); }  // 脏块写回
+    if (s[evict_way].dirty && !p_.is_icache) {
+      uint32_t victim = (s[evict_way].tag << tag_shift_) | (uint64_t(set) << offset_bits_);
+      wb = writeback_cost(victim);
+      wb_cycles_ += wb;
+    }
     s[evict_way].tag=tag; s[evict_way].valid=true; s[evict_way].dirty=false;
   }
-  (void)evict_tag;(void)evict_valid;
   // 写分配：缺失后置 dirty（写回语义）
   if (!p_.is_icache && op==OP_WRITE) {
     for (int w=0;w<(int)p_.ways;w++) if (s[w].valid && s[w].tag==tag) { s[w].dirty=true; break; }
   }
   uint64_t rc = refill_cost(addr, op);
   refill_cycles_ += rc;
-  return rc;
+  return rc + wb;
 }
 
 uint64_t replay(Cache& c, const std::vector<Access>& tr) {
