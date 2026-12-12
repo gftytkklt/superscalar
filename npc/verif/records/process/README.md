@@ -1,6 +1,9 @@
 # records/process —— 日志型归档（阶段实施/调试过程/任务提示词）
 
-> **2026-12-12 现有系统修复** · [本次补改、原因及复测](system_followup_20261212/README.md) · [原回归发现的反例](system_regression_20261212/README.md) · [首批修改与实验](system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](system_followup_20261212/README.md) · [原回归发现的反例](system_regression_20261212/README.md) · [首批修改与实验](system_repairs_20261212/README.md)。本批修复已确认并提交。Linux M2-P1 保持设计讨论停点。
+
+<a id="system-repair-commit-20261212"></a>
+> **2026-12-12 提交回执**。文档提交 `06158ca` 已接入 `boot_linux`。用户确认已报告的修复范围后，根仓库提交 `7e9949c`，配套提交为 `am-kernels` 的 `f9663a7` 和 `npc/ysyxSoC` 的 `82d85c6c`。各报告保留提交前的状态。复现 R45 仍需本地延迟配置，裸机目录、模型和原始日志沿用本地保存约定。
 
 > **当前状态导航（2026-10-21）**：CRP既有批准范围已确认关闭并提交65edf6c；下方各日期计数、待确认/提交、未开始均保留当时截面。现行逐项结论见[修复台账](code_correctness_review/repair-status/README.md)。用户要求回到Linux启动主线，P1已获用户授权启动，记录见[LINUX_M2_AMO](LINUX_M2_AMO.md#m2-p1-start-20261021)，唯一下一入口见[TASK_QUEUE / Linux Next](../../../../.agent/TASK_QUEUE.md#linux-next)。
 

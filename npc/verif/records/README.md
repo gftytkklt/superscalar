@@ -1,6 +1,6 @@
 # npc/verif/records —— 归档区（历史调试过程与经验记录）
 
-> **2026-12-12 现有系统修复** · [本次补改、原因及复测](process/system_followup_20261212/README.md) · [原回归发现的反例](process/system_regression_20261212/README.md) · [首批修改与实验](process/system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](process/system_followup_20261212/README.md) · [原回归发现的反例](process/system_regression_20261212/README.md) · [首批修改与实验](process/system_repairs_20261212/README.md)。本批修复已确认并提交，见[提交回执](process/README.md#system-repair-commit-20261212)。Linux M2-P1 保持设计讨论停点。
 
 > **归档说明（2026-09-04 重组；2026-09-21 结构化重构）**：本目录为纯归档区，按文档性质分两类存放：
 >

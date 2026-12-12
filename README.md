@@ -1,6 +1,6 @@
 # "一生一芯" 工程项目（ysyx-workbench）
 
-> **2026-12-12 现有系统修复** · [本次补改、原因及复测](npc/verif/records/process/system_followup_20261212/README.md) · [原回归发现的反例](npc/verif/records/process/system_regression_20261212/README.md) · [首批修改与实验](npc/verif/records/process/system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](npc/verif/records/process/system_followup_20261212/README.md) · [原回归发现的反例](npc/verif/records/process/system_regression_20261212/README.md) · [首批修改与实验](npc/verif/records/process/system_repairs_20261212/README.md)。本批修复已确认并提交，见[提交回执](npc/verif/records/process/README.md#system-repair-commit-20261212)。Linux M2-P1 保持设计讨论停点。
 
 > **2026-12-12 全项目审阅** · [结果及证据](npc/verif/records/process/system_review_20261212/README.md) · [多核超标量乱序 RISC-V 开发路线](npc/verif/records/process/system_review_20261212/roadmap/README.md)。路线为建议，Linux M2-P1 仍在设计讨论。
 

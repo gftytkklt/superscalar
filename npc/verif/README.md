@@ -1,6 +1,6 @@
 # npc/verif —— 自研处理器验证环境与文档区
 
-> **2026-12-12 现有系统修复** · [本次补改、原因及复测](records/process/system_followup_20261212/README.md) · [原回归发现的反例](records/process/system_regression_20261212/README.md) · [首批修改与实验](records/process/system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](records/process/system_followup_20261212/README.md) · [原回归发现的反例](records/process/system_regression_20261212/README.md) · [首批修改与实验](records/process/system_repairs_20261212/README.md)。本批修复已确认并提交，见[提交回执](records/process/README.md#system-repair-commit-20261212)。Linux M2-P1 保持设计讨论停点。
 
 > **2026-12-12 全项目审阅** · [结果及证据](records/process/system_review_20261212/README.md) · [多核超标量乱序 RISC-V 开发路线](records/process/system_review_20261212/roadmap/README.md)。路线为建议，Linux M2-P1 仍在设计讨论。
 

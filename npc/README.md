@@ -1,6 +1,6 @@
 # npc — 自研 RISC-V64 处理器
 
-> **2026-12-12 现有系统修复** · [本次补改、原因及复测](verif/records/process/system_followup_20261212/README.md) · [原回归发现的反例](verif/records/process/system_regression_20261212/README.md) · [首批修改与实验](verif/records/process/system_repairs_20261212/README.md)。本次修复待确认，未提交。Linux M2-P1 保持设计讨论停点。
+> **2026-12-12 现有系统修复** · [本次补改、原因及复测](verif/records/process/system_followup_20261212/README.md) · [原回归发现的反例](verif/records/process/system_regression_20261212/README.md) · [首批修改与实验](verif/records/process/system_repairs_20261212/README.md)。本批修复已确认并提交，见[提交回执](verif/records/process/README.md#system-repair-commit-20261212)。Linux M2-P1 保持设计讨论停点。
 
 > **当前主线（2026-10-21）**：CRP既有批准范围已确认并[关闭提交65edf6c](verif/records/process/code_correctness_review/repair-status/final-20261021/README.md#closure-20261021)；109修复验收通过、6延期/Partial、2能力移交、2无需实施闭合，原未测限制保留。用户要求回到Linux启动主线；M1已交接，[M2计划v0.2](verif/docs/LINUX_M2_PLAN.md)已获用户确认，P1已Start / Active（设计讨论）。唯一下一入口见[TASK_QUEUE / Linux Next](../.agent/TASK_QUEUE.md#linux-next)；下方各日期的CCR/CRP状态保留历史截面。
 
