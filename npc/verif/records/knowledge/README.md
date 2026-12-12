@@ -58,3 +58,9 @@
 | 晚到判断从串行CSR准备改为并行候选、最终选择 | [F0003时序技巧与路径图](../process/code_correctness_review/crp-f0003/README.md#timing-technique-20261019) | 按指令类别提前读/前递mtvec，错位只控制最终next-PC选择；同时消除地址和读覆盖两条晚到依赖，保持前递/有效提交，完整FF→FF看icache终点；同配方399→356→420MHz估算 |
 | 解释器性能：区分host热点与guest负载 | [NEMU/nanos实测](../process/code_correctness_review/crp-f0016/README.md#performance-result-20261019) | 固定guest指令+wall/CPU、低开销host PC与(satp,pc)采样；后台忙循环/OPL合成/逐像素写入叠加无TLB翻译成本；dummy音频不省guest合成，纹理提交次数不等于完整帧FPS |
 | 宿主访存优化：复用同次访问已验证结果 | [NEMU优化/实测](../process/code_correctness_review/host-perf-20261019/README.md#performance-result) | 保留hooks/MTRACE/MMIO与跨页预检，仅消除同次访问重复工作；不用翻译缓存改变PTE立即可见性。固定CPU交错before/after提升14–15%，用真实消费者验证保持语义 |
+
+## 2026-12-12 经验地图补充
+
+- [如何识别过期的 REF 和 NPC 宿主](../process/system_review_20261212/simulator/README.md#elf-pair)给出哈希、符号、调用点和复验条件。
+- [同一日志中的命中次数、半周期与处理器周期](../process/system_review_20261212/verification/README.md#rvcycles)及[缓存模型和 STA 复核](../process/system_review_20261212/performance/README.md)说明如何划分采样窗口、校准范围和配置身份。
+- [多核验证路线](../process/system_review_20261212/roadmap/README.md)区分退休、访存可见和一致性事件。

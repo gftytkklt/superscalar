@@ -2,6 +2,8 @@
 
 This profile boots one RV64IMA/Sv39 hart with 128 MiB PMEM, OpenSBI FW_JUMP, Linux 6.1.188 and the static musl/lp64 BusyBox 1.36.1 initramfs. It uses installed tools and existing local sources; it does not install or fetch dependencies. The separate M1-P9 NPC/REF check is described below.
 
+> **2026-12-12 review.** The [M1 handoff](../../records/process/LINUX_M1_NEMU.md#m1-handoff-20261010) records the original P8 boot and P9 REF results. Ten of the eleven P8 manifest entries still match. The current native interpreter has a different SHA-256. See the [software and image review](../../records/process/system_review_20261212/software/README.md) for the comparison, runner limitations and the later scheduler change. Preserve prior evidence before rebuilding in these directories.
+
 From the workspace root:
 
 ```sh
@@ -21,11 +23,15 @@ make ARCH=riscv64-nemu run
 
 Wait for `/ # `, then enter Linux commands normally (for example `ls /`, `cat /init`). This mode sends no automatic commands and has no automatic timeout. **Ctrl+C exits NEMU** and restores your host terminal; Ctrl+] is an alternate exit key. Enter/backspace are forwarded to the guest console. Ctrl+C is reserved for stopping this host session, not for interrupting a guest command. Input must be a real terminal (an IDE integrated terminal is suitable).
 
-`--interactive` reuses the same firmware/kernel/DTB and LOAD/BSS checks, forwards terminal input to its own UART FIFO, and displays output live while recording `npc/verif/build/linux-boot/nemu-p8/boot-interactive.log`. It records `interactive-command.json` and `interactive-pid`, removes its FIFO and stops its NEMU child on exit or SIGTERM/SIGHUP. It preserves automatic `boot.log`/`result.json`; rerunning an interactive session replaces only the interactive log. Interactive mode inherits the normal SDL/display environment, so an enabled NEMU GUI remains available and closing its window follows NEMU's existing quit path. On a machine without a display, prefix the command with `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`. GUI here is NEMU's device window, not a Linux desktop. NEMU still uses batch execution internally; the terminal belongs to Linux UART, not the SDB monitor. Closing the shell is not guaranteed to shut down Linux PID 1; use Ctrl+C or Ctrl+] to end the host session.
+`--interactive` reuses the same firmware/kernel/DTB and LOAD/BSS checks, forwards terminal input to its own UART FIFO, and displays output live while recording `npc/verif/build/linux-boot/nemu-p8/boot-interactive.log`. It records `interactive-command.json` and `interactive-pid`, removes its FIFO and stops its NEMU child on exit or SIGTERM/SIGHUP. It preserves automatic `boot.log` and `result.json`. Interactive reruns refresh their command, PID and log, along with the shared `firmware-loads.txt`. Interactive mode inherits the normal SDL/display environment, so an enabled NEMU GUI remains available and closing its window follows NEMU's existing quit path. On a machine without a display, prefix the command with `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`. GUI here is NEMU's device window, not a Linux desktop. NEMU still uses batch execution internally; the terminal belongs to Linux UART, not the SDB monitor. Closing the shell is not guaranteed to shut down Linux PID 1; use Ctrl+C or Ctrl+] to end the host session.
 
 The command without `--interactive` remains the **automatic smoke test**: it sends commands, checks their output and terminates the guest after success. If images need rebuilding, run `make all` in this directory first.
 
-The NEMU build must be native RV64 with DEVICE, SERIAL and TIMER enabled. `-o compile_git` skips the existing automatic commit hook; the boot profile's new `make ... run` target uses this safe build and invokes the interpreter without entering the original `nemu/` make run commit hook. Kernel input is the existing writable `npc/verif/build/linux-kernel/nemu-src/` and P4 `.config`; OpenSBI defaults to `$HOME/linux-m0/opensbi`. Override `KERNEL_SRC`, `KERNEL_BASE`, `OPENSBI_SRC`, `CROSS_COMPILE`, `JOBS` or output variables on make as needed. Initramfs defaults to the existing `$HOME/linux-m0/busybox-1.36.1/busybox` and Linux `usr/gen_init_cpio` (override BUSYBOX/GEN_INIT_CPIO via make).
+P8 used native RV64 with DEVICE, SERIAL and HAS_TIMER enabled. The `nemu` target in this directory checks RV64, TARGET_NATIVE_ELF, DEVICE and HAS_SERIAL. HAS_TIMER selects the legacy AM timer. DEVICE selects `mtimer.c`, and the native RV64 path maps its registers when `--timer-source=mtimer` is supplied. The automatic recipe above directly invokes the interpreter and assumes the correct configuration. The `-o compile_git` option skips the existing build commit hook.
+
+Kernel input defaults to the existing writable `npc/verif/build/linux-kernel/nemu-src/` and P4 `.config`. The build copies the base configuration only when the output configuration is absent. OpenSBI defaults to `$HOME/linux-m0/opensbi`. Make accepts `KERNEL_SRC`, `KERNEL_BASE`, `OPENSBI_SRC`, `CROSS_COMPILE` and `JOBS`. Initramfs uses the existing M0 BusyBox and Linux `usr/gen_init_cpio` (overrides `BUSYBOX` and `GEN_INIT_CPIO`).
+
+**Use the default output paths for this end-to-end recipe.** `run.py` looks for firmware under its own `--out` and uses fixed kernel and DTB paths. It also records fixed kernel and initramfs paths in the evidence manifest, including the original P3 and P4 artifacts. Overriding Make output variables independently can leave the runner reading stale or missing files.
 
 P8 outputs are separate from the original P3 archive and P4 Image:
 
@@ -37,9 +43,11 @@ P8 outputs are separate from the original P3 archive and P4 Image:
 | DTB | `npc/verif/build/linux-dtb/nemu/nemu.dtb` / `0x82200000` |
 | Evidence | `npc/verif/build/linux-boot/nemu-p8/` |
 
-The kernel config delta is SERIAL_OF_PLATFORM=y and the P8 initramfs path; FPU and compressed ISA stay disabled. OpenSBI uses rv64ima_zicsr_zifencei/lp64 and disables its optional SERIAL_SEMIHOSTING probe in its own output configuration: that probe uses ebreak, which is the existing NEMU halt ABI. External OpenSBI source is unchanged. The runner checks firmware LOAD ranges including BSS against the 2 MiB reservation before starting.
+The P8 kernel config changes were SERIAL_OF_PLATFORM=y and the initramfs path. SMP, FPU and compressed ISA remained disabled. OpenSBI uses rv64ima_zicsr_zifencei/lp64 and disables its optional SERIAL_SEMIHOSTING probe in its own output configuration: that probe uses ebreak, which is the existing NEMU halt ABI. External OpenSBI source is unchanged. The runner checks firmware LOAD ranges including BSS against the 2 MiB reservation before starting.
 
-The runner owns a fresh FIFO in its output directory, waits for `/ # `, sends `ls /` and an echo marker, then sends `cat /init` and a second marker after receiving the first result. It verifies actual command output, terminates NEMU after success, and removes its FIFO. Timeout or early exit fails; an existing FIFO is not overwritten. `boot.log`, `boot-command.json`, `firmware-loads.txt`, `result.json` and `manifest.json` preserve evidence; success is not a guest GOOD TRAP or a shutdown test.
+The automatic runner creates a fresh FIFO, waits for `/ # `, sends `ls /` and an echo marker, then sends `cat /init` and a second marker. It terminates NEMU after the smoke test and removes its FIFO. It refuses to replace an existing FIFO. A successful smoke test leaves guest shutdown untested.
+
+Review the process exit status, `boot.log`, `boot-command.json`, `firmware-loads.txt`, `result.json` and `manifest.json` together. The runner checks echo markers on their own lines but searches the entire log for directory names. The contents of `/init` alone can satisfy that directory check. Confirm an actual listing between the first command and its result marker. `run.py` writes PASS before it copies configurations and hashes the artifacts, so a later failure can leave a misleading PASS file.
 
 All monitor options precede the firmware IMAGE:
 
@@ -56,7 +64,9 @@ MTIMER mtime is at 0x0200bff8 and mtimecmp at 0x02004000 (8 bytes each, 1 MHz). 
 
 The byte-wide UART at 0xa00003f8 implements the tested 8250 register subset, a 16-byte receive queue and immediate TX. It has no IRQ wire/PLIC; Linux uses its IRQ=0 polling path. FIFO receive timeout reporting is simplified rather than baud-cycle accurate. RX reads a nonblocking file/FIFO and never uses SDB stdin; EOF is idle and FIFO writers can reconnect. Other ISA/TARGET_AM serial code retains its prior implementation.
 
-P8 verification (native build first; the console test uses a real PTY and headless SDL):
+### Historical P8 verification commands
+
+The console test uses a real PTY and headless SDL after a native build. **The original host suite has a stale scheduling assertion.** `nemu/tests/m1_p8_fg.c` expects hello on dispatch 2. The current [99:1 scheduler](../../records/process/code_correctness_review/hello-scheduling-20261019/README.md) selects hello on dispatch 100. The host script stops on errors, so this mismatch can prevent the later NDL test from running. Check the current scheduling contract before using the suite as a regression gate.
 
 ```sh
 bash nemu/tests/m1_p8_host.sh
@@ -87,9 +97,10 @@ this process, skips the tracer commit hook and does not rebuild NPC.
 
 Checks cover immediate loading, exported interfaces, the existing 33-word GPR/PC
 packet with copy-boundary canaries, both ends of five SoC memory domains, actual
-instruction execution and `time=0` without devices. The runner requires real
-DIFF=1 logs for all 67 UI/UM cases (the existing `ma_data` exception remains
-SKIP), seven cpu-tests including the existing 32 KiB PSRAM heap `mem-test`, and
+instruction execution and `time=0` without devices. The runner expects 67 UI/UM
+images. With the current skip list it records `ma_data` as SKIP without running
+it and requires DIFF=1 logs for the other 66, seven cpu-tests including the
+existing 32 KiB PSRAM heap `mem-test`, and
 two negative controls that corrupt PC and GPR comparison output separately.
 Success requires both controls to report `DIFF ABORT`; process exit alone is
 insufficient. The mem-test receives a larger simulation budget than short ISA
@@ -108,7 +119,9 @@ subject to the existing skip protocol. It supplies no autonomous MTIMER clock
 and keeps the existing PC/GPR ABI. Privilege/CSR comparison and S-mode difftest
 remain M6 work; this check does not establish NPC Linux boot or NPC A support.
 
-The host harnesses link actual CSR/arbiter/device/nanos scheduler/NDL code with controlled inputs. FG F1/F2/F3 testing injects AM keyboard events into actual nanos `events_read` and checks actual context switches; it is not graphical keyboard end-to-end validation. The NDL harness checks actual nanos gettimeofday/NDL conversion using controlled AM uptime. Actual old RTC progression is observed separately in AM `t`. The No-DEVICE check links CSR/interrupt code and syntax-checks inst/monitor, without reconfiguring the active build; it is not a REF .so acceptance test. Device-free CSR time is currently constant zero, without a host clock.
+## P8 AM and host checks
+
+The host harnesses link CSR, arbiter, device, nanos scheduler and NDL code with controlled inputs. The original F1/F2/F3 test uses injected AM keyboard events and the old scheduler expectations described above. The NDL harness checks nanos gettimeofday and NDL conversion using controlled AM uptime. The AM `t` observer checks elapsed seconds derived from AM_TIMER_UPTIME. The NEMU AM port reports `has_rtc=false` and returns a fixed calendar value. The No-DEVICE check links CSR/interrupt code and syntax-checks inst/monitor. P9 checks the actual REF shared library separately.
 
 For the AM observer, export the workspace AM_HOME/NAVY_HOME/NEMU_HOME, use `CCACHE_DISABLE=1`, and build images without `run`:
 
@@ -124,4 +137,4 @@ make -C nanos-lite ARCH=riscv64-nemu image
 python3 nemu/tests/m1_p8_am.py
 ```
 
-The observer requires repeated timer/yield output, threads A–E, ABAB collaboration, background Navy hello and RTC second 1/2 before terminating the resident guests. Full graphical foreground apps, RT-Thread tick changes, REF/NPC difftest and cycle-accurate devices are not certified here. The standard UI/UM runner remains unchanged (`TARGET=nemu`, 66 PASS/0 FAIL/1 existing ma_data SKIP in P8). See [P8 process record](../../records/process/LINUX_M1_NEMU.md#m1-p8-execution-20261010) for hashes, findings and limits. P8 completion requires review/commit before a separately authorized P9; this profile does not advance the phase itself.
+The observer requires repeated timer/yield output, threads A–E, ABAB collaboration, background Navy hello and elapsed seconds 1 and 2 before terminating the resident guests. Full graphical foreground apps, RT-Thread tick changes, REF/NPC difftest and cycle-accurate devices are not certified here. The standard UI/UM runner remains unchanged (`TARGET=nemu`, 66 PASS/0 FAIL/1 existing ma_data SKIP in P8). See [P8 process record](../../records/process/LINUX_M1_NEMU.md#m1-p8-execution-20261010) for hashes, findings and limits. P8 and P9 both reached the [M1 handoff](../../records/process/LINUX_M1_NEMU.md#m1-handoff-20261010).

@@ -1,6 +1,6 @@
 # records/process —— 日志型归档（阶段实施/调试过程/任务提示词）
 
-> **2026-10-20 状态导航勘误**：下方按日期追加的计数、待确认/提交、未开始为各批交付当时截面；当前逐项状态见[修复台账](code_correctness_review/repair-status/README.md)。F0018 已确认提交37b3195，旧重复未来入口已[勘误](code_correctness_review/crp-f0069/README.md)，未来只沿 `.agent/TASK_QUEUE.md#crp-next`。
+> **当前状态导航（2026-10-21）**：CRP既有批准范围已确认关闭并提交65edf6c；下方各日期计数、待确认/提交、未开始均保留当时截面。现行逐项结论见[修复台账](code_correctness_review/repair-status/README.md)。用户要求回到Linux启动主线，P1已获用户授权启动，记录见[LINUX_M2_AMO](LINUX_M2_AMO.md#m2-p1-start-20261021)，唯一下一入口见[TASK_QUEUE / Linux Next](../../../../.agent/TASK_QUEUE.md#linux-next)。
 
 > **按项目推进顺序组织**：访存体系（阶段1–3）→ RT-Thread/SDRAM/外设（阶段F–K）→ B3 性能优化
 > （阶段1–8）→ ONScripter（PA4.5 选做）→ 环境 → **Linux 双端启动（LINUX_PLAN M0~，进行中）**。
@@ -230,7 +230,8 @@
 |---|---|---|---|
 | `LINUX_M0_SPEC.md` | SPEC | **M0 规格冻结 v1.0（2026-09-27 结档）**：特性矩阵（RV64IMA+zicsr/zifencei，排除 F/D/C 三重机制）、版本选型、DTB 草案（UART 字节步长/CLINT mtime 每拍+1 实测核对）、flash 布局与**实测回填**（kernel Image 1.7MB + OpenSBI 265KB + busybox 314KB ≈ 2.3MB≪16MB）；§8 七项拍板全按推荐 + §8.1 扩展性说明（键盘两路线）；D-M0-3 实测切 musl（lp64d/lp64 ABI 互斥）；§11 构建配方固化（含 4 个已踩平坑）；产物在 `~/linux-m0/`；M1-P4 新 Image 容量以 §13 附记回填，不改 M0 基线 | ✅ v1.0 冻结，附 P4 回填 |
 | `LINUX_M1_NEMU.md` | PROCESS | M1-P1～P9：NEMU native/REF平台边界、DTS/initramfs/kernel、CSR/特权/A/Sv39、中断/MTIMER/UART、Linux交互首启、REF隔离构建与旧PC-GPR对拍；含阶段提交回执及M1 Handoff | ✅ M1 Completed（2026-10-10）：P8已提交7efb232；P9已获用户确认并提交14179a3，UI/UM对拍66 PASS/1既有SKIP、cpu-tests7及两注入负例通过；独立总体验收及资产哈希核对通过。ma_data留OPT-17/M3，priv/CSR对拍留M6；M1交接时M2未开始，当前M2规划见下行。复现/回滚见 `linux/boot/README.md` |
-| [`LINUX_M2_AMO.md`](LINUX_M2_AMO.md) | PROCESS | M2 NPC A扩展：规划审查、后续人工RTL/验证与AI设计审查证据；范围见LINUX_M2_PLAN | 🔶 2026-10-11计划v0.1已落盘自审待用户确认，P1未Start；无RTL修改或本轮仿真结果 |
+| [`LINUX_M2_AMO.md`](LINUX_M2_AMO.md) | PROCESS | M2 NPC A扩展：规划审查、后续人工RTL/验证与AI设计审查证据；范围见LINUX_M2_PLAN | 🔶 2026-10-21 v0.2已获用户确认，P1 Phase Start / Active（首轮AMO控制草图与契约讨论）；仅文档/只读审查，无RTL修改或动态验收 |
+| [`NPC_MAINLINE_REVIEW_PROMPTS.md`](NPC_MAINLINE_REVIEW_PROMPTS.md) | PROMPT | NPC全量正确性审阅/修复规划，以及Linux主线实施前审阅、依赖/裁决/证据落档的两份提示词 | ✅ 2026-10-22提示词编制完成；审阅任务本身未启动，不改变M2-P1状态/人工分工/唯一入口 |
 
 ## 独立任务：系统栈代码正确性审阅（CCR）
 
@@ -779,3 +780,31 @@ F0093已确认提交e42b6b3，用户确认其update/run三正式产物保留，�
 [收尾摘要及证据](code_correctness_review/repair-status/final-20261021/README.md)：既有批准范围技术Completed；109修复通过、6延期/Partial、2移交、2无需实施闭合。本次结果确认Pending、收尾未提交。根7398c88及嵌套实际状态完成全差集复核与最终版隔离回归；生产未改。唯一下一入口为.agent/TASK_QUEUE#crp-next，等待确认最终验收并授权收尾提交；不推进M2。
 
 2026-10-21 [CRP最终结果确认与关闭](code_correctness_review/repair-status/final-20261021/README.md#closure-20261021)：用户确认既有批准范围验收并授权仅三README收尾提交。109修复验收通过/6延期Partial仍未解决/2移交/2无需实施闭合及全部验证限制保持；881证据、15171受保护文件、44符号链接、10嵌套仓状态核对无漂移，复用已验收回归。实际提交回执保存在收尾目录submit-20261021；ignored本地证据/.agent不随commit备份。本轮执行入口随提交关闭，等待新的任务授权，M2/M2-P1不变，不push或启动下一任务。
+
+## 2026-10-22 — 独立NPC全量正确性审阅（NCR，整体Partial）
+
+| 文档 | 类型 | 范围与状态 |
+|---|---|---|
+| [NCR整体计划](../../docs/NPC_CORRECTNESS_REVIEW_PLAN.md) | PLAN | U1～U6、全量分母/权限/验收/逐单元停点；不实施修复 |
+| [NCR-U1结果与证据导航](npc_correctness_review/README.md) | RECORD | 首轮范围/身份/验证判据实审Completed；18项首轮发现未修；确认/commit Pending，整体Partial；保留M2-P1与Linux唯一调度入口 |
+
+## 2026-10-22 — Linux主线实施前审阅（LPR，整体Partial）
+
+| 文档 | 类型 | 状态/用途 |
+|---|---|---|
+| [LPR整体计划](../../docs/LINUX_PREREQUISITE_REVIEW_PLAN.md) | PLAN | 独立U1～U7审阅安排、人工边界、验收/停点；不替代M2已批计划 |
+| [LPR-U1报告与矩阵](linux_prerequisite_review/README.md) | RECORD | 整体依赖盘点+当前M2静态核实Completed；19 OPT/两移交/六延期/条件项均有去向，整体Partial；裁决/补证/逐阶段落档由报告导航。结果确认/commit Pending；M2-P1仍Active，无动态验收或设计批准 |
+
+上方提示词索引“审阅任务本身未启动”为提示词编制当时状态；当前A/B首单元结果分别见本页NCR与LPR索引，两个整体审阅均Partial。
+
+## 2026-12-12 全项目审阅与开发路线
+
+| 文档 | 用途 | 边界 |
+|---|---|---|
+| [DOCS_TIDY_PLAN.md](DOCS_TIDY_PLAN.md) | 旧文档整理计划，补索引 | 历史，保留原状态 |
+| [整体计划](system_review_20261212/plan/README.md) · [审阅总表](system_review_20261212/README.md) | 版本、事实校正、按风险分配验证 | 独立静态审阅，未推进 NCR/LPR 或 M2 |
+| [工作树](system_review_20261212/inventory/README.md) · [文档清单](system_review_20261212/documents/README.md) | 分区与版本、历史对账、链接检查 | 文件身份与审阅深度分列 |
+| [核心](system_review_20261212/core/README.md) · [互连和 SoC](system_review_20261212/fabric/README.md) | 控制、取指、地址、cache、SDRAM 与外设 | 候选反例待动态验证 |
+| [模拟器与宿主](system_review_20261212/simulator/README.md) · [软件栈](system_review_20261212/software/README.md) | 默认 ELF 与源码差异、平台及 Linux 启动条件 | 旧验收保留原版本 |
+| [验证](system_review_20261212/verification/README.md) · [性能与 STA](system_review_20261212/performance/README.md) | **RISCV_TESTS_RESULT_npc.md 的 66 行 cycles 误记 I-cache hit**，[重读表](system_review_20261212/verification/README.md#rvcycles)取回两个周期窗口 | 历史功能记录保持，性能不可签收 |
+| [多核超标量乱序路线](system_review_20261212/roadmap/README.md) · [配套细则](system_review_20261212/validation/README.md) | 实现、模拟器、性能和 RTL 验证依赖与退出标准 | 建议，未开始实施 |

@@ -25,11 +25,11 @@
 > `YSYXSOC_REGEN_SETUP`、`B3_CTR_TRACE`）、标注重复/取代关系；计划与范围见
 > [`RECORDS_RESTRUCTURE_PLAN.md`](./RECORDS_RESTRUCTURE_PLAN.md)（含讲义复核结论）。
 
-当前Linux主线：M1已交接；[M2过程记录](process/LINUX_M2_AMO.md)收录2026-10-11计划自审，六Phase计划待确认，人工RTL与AI审查职责见[整体计划](../docs/LINUX_M2_PLAN.md)。
+当前Linux主线：M1已交接；[M2过程记录](process/LINUX_M2_AMO.md)收录2026-10-11计划自审及2026-10-21 CRP闭合后的Project Resume；沿用六Phase，计划v0.2已确认、P1设计讨论Active，唯一下一入口见[Linux Next](../../../.agent/TASK_QUEUE.md#linux-next)，人工RTL与AI审查职责见[整体计划](../docs/LINUX_M2_PLAN.md)。
 
-## 工具链状态（B3/E1 相关，全部就绪）
+## 工具链历史记录（B3/E1，按各自日期）
 
-独立CCR：[P10最终报告](process/code_correctness_review/FINAL_REPORT.md) **Completed（按用户两缺源验收豁免闭合）**；12,663/12,665身份按声明深度已审，2项缺源仍未审，未解释差集0。119问题未修（H13/M79/L27、5CQ）；[最终问题](process/code_correctness_review/FINAL_FINDINGS.md)、[覆盖](process/code_correctness_review/COVERAGE.md)、[证据](process/code_correctness_review/EVIDENCE_INDEX.md)、[修复/回归建议](process/code_correctness_review/REPAIR_AND_REGRESSION.md)。当前后续优先修复已完成工作的问题；未决项按正式Linux M阶段实际需求再落档。[P10收尾/提交回执](process/code_correctness_review/P10.md#p10-final-approval-20261017)；生产源码与M2未改。
+独立CCR：[P10最终报告](process/code_correctness_review/FINAL_REPORT.md) **Completed（按用户两缺源验收豁免闭合）**；12,663/12,665身份按声明深度已审，2项缺源仍未审，未解释差集0。审阅当时有 119 项待处置（H13/M79/L27、5CQ）；[最终问题](process/code_correctness_review/FINAL_FINDINGS.md)、[覆盖](process/code_correctness_review/COVERAGE.md)、[证据](process/code_correctness_review/EVIDENCE_INDEX.md)、[修复/回归建议](process/code_correctness_review/REPAIR_AND_REGRESSION.md)。[CRP 关闭记录](process/code_correctness_review/repair-status/final-20261021/README.md#closure-20261021)列出 109 项验收通过、6 项延期或部分完成、2 项移交和 2 项无需实施闭合。[P10收尾/提交回执](process/code_correctness_review/P10.md#p10-final-approval-20261017)；此为 P10 当时状态，现行主线见页首。
 
 
 | 项 | 状态 | 说明 |
@@ -49,3 +49,11 @@
 > 下一步回到全局目标：**① NEMU+NPC 双端启动 Linux；② 持续性能优化**
 > （依据 `PROJECT_OVERVIEW.md` 未来目标 + `knowledge/MEM_PIPELINE_OPT.md` 的方法底座 +
 > `process/B3_STAGE8_PE_DSE.md` 的 Pareto 备选方案，如需重启 E4）。
+
+2026-10-22：[NPC全量正确性审阅NCR-U1](process/npc_correctness_review/README.md)完成首轮身份/验证判据实审并落档，整体Partial；结果待确认/commit，未修复，Linux原恢复入口保持。
+
+2026-10-22：[Linux实施前审阅](process/linux_prerequisite_review/README.md)：U1整体依赖与当前静态核实Completed，整体Partial；确认/commit Pending，M2-P1仍待用户草图及裁决。
+
+## 2026-12-12 全项目静态审阅
+
+[结论与六份专项证据](process/system_review_20261212/README.md) · [清点及复核](process/system_review_20261212/inventory/README.md) · [多核超标量乱序开发路线](process/system_review_20261212/roadmap/README.md)。历史动态数据与本轮静态判断分列。Linux、NCR 和 LPR 原阶段不变。

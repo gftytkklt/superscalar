@@ -266,3 +266,10 @@ index d5fc27d911ac7c3db47fd0bb51ab2125a6e98ee5..0bef147470486e0235bdce7349466beb
  RAMDISK = build/ramdisk.img
  RAMDISK_H = build/ramdisk.h
 ```
+
+
+## 2026-12-12 导航补注
+
+原正文保留，补注前字节 SHA-256 为 `e07111a88bd49ac2e63f81febe8c96678f2c43e6840e6ae51b76b56bc9e82d4f`。
+
+上文“帧总览”的原图 `implementation/guest-01/frames.png` 在本次工作区中缺失。保留历史引用，不能从现有清单确认该图的删除原因。可复核[当次结果](implementation/guest-01/result.json)、[观测日志](implementation/guest-01/observe.log)和 [guest 日志](implementation/guest-01/guest.log)，这些文本不能替代原图。
