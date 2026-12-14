@@ -813,3 +813,11 @@ F0093已确认提交e42b6b3，用户确认其update/run三正式产物保留，�
 | [模拟器与宿主](system_review_20261212/simulator/README.md) · [软件栈](system_review_20261212/software/README.md) | 默认 ELF 与源码差异、平台及 Linux 启动条件 | 旧验收保留原版本 |
 | [验证](system_review_20261212/verification/README.md) · [性能与 STA](system_review_20261212/performance/README.md) | **RISCV_TESTS_RESULT_npc.md 的 66 行 cycles 误记 I-cache hit**，[重读表](system_review_20261212/verification/README.md#rvcycles)取回两个周期窗口 | 历史功能记录保持，性能不可签收 |
 | [多核超标量乱序路线](system_review_20261212/roadmap/README.md) · [配套细则](system_review_20261212/validation/README.md) | 实现、模拟器、性能和 RTL 验证依赖与退出标准 | 建议，未开始实施 |
+
+
+<a id="agent-architecture-20261214"></a>
+## 2026-12-14 Agent 架构与通用文档分工
+
+[计划、迁移对照及核验](agent-architecture-20261214/README.md) · [阶段与审阅记录](project-history/README.md) · [操作目录](../../../../agent/README.md)。
+
+旧记录中根 AGENTS 的生命周期条目由[根入口](../../../../AGENTS.md#agent-lifecycle-protocol)转至对应模块。“继续”第 4 条见[继续](../../../../agent/skills/continue/README.md)，每轮收尾第 6 条见[提交收尾](../../../../agent/skills/turn/README.md)。2026-10-18 的[专项规则迁移](#crp-policy-migration-20261018)和任务证据保持原位。

@@ -1,15 +1,9 @@
 # npc/verif —— 自研处理器验证环境与文档区
 
-> **2026-12-12 现有系统修复** · [本次补改、原因及复测](records/process/system_followup_20261212/README.md) · [原回归发现的反例](records/process/system_regression_20261212/README.md) · [首批修改与实验](records/process/system_repairs_20261212/README.md)。本批修复已确认并提交，见[提交回执](records/process/README.md#system-repair-commit-20261212)。Linux M2-P1 保持设计讨论停点。
-
-> **2026-12-12 全项目审阅** · [结果及证据](records/process/system_review_20261212/README.md) · [多核超标量乱序 RISC-V 开发路线](records/process/system_review_20261212/roadmap/README.md)。路线为建议，Linux M2-P1 仍在设计讨论。
-
-> **当前主线（2026-10-21）**：CRP既有批准范围已确认并[关闭提交65edf6c](records/process/code_correctness_review/repair-status/final-20261021/README.md#closure-20261021)；109修复验收通过、6延期/Partial、2能力移交、2无需实施闭合，原未测限制保留。用户要求回到Linux启动主线；M1已交接，[M2计划v0.2](docs/LINUX_M2_PLAN.md)已获用户确认，P1已Start / Active（设计讨论）。唯一下一入口见[TASK_QUEUE / Linux Next](../../.agent/TASK_QUEUE.md#linux-next)；下方各日期的CCR/CRP状态保留历史截面。
+[处理器架构](../README.md) · [仿真操作](../../agent/skills/simulation/README.md) · [阶段与审阅记录](records/process/project-history/README.md)
 
 > 本目录包含：**验证/性能/形式化/综合资产**（代码，§1）与**文档区**（`docs/` 活跃 + `records/` 归档，§5）。
 > 入口链：根 `README.md` → `npc/README.md` → 本文件 → [`docs/PROJECT_OVERVIEW.md`](./docs/PROJECT_OVERVIEW.md)。
-
-独立CCR：[P10最终报告](records/process/code_correctness_review/FINAL_REPORT.md) **Completed（按用户两缺源验收豁免闭合）**；12,663/12,665身份按声明深度已审，2项缺源仍未审，未解释差集0。119项为审阅时问题总数（H13/M79/L27、5CQ）；当前修复状态见页首 CRP 导航；[最终问题](records/process/code_correctness_review/FINAL_FINDINGS.md)、[覆盖](records/process/code_correctness_review/COVERAGE.md)、[证据](records/process/code_correctness_review/EVIDENCE_INDEX.md)、[修复/回归建议](records/process/code_correctness_review/REPAIR_AND_REGRESSION.md)。修复状态见页首关闭记录。[P10收尾/提交回执](records/process/code_correctness_review/P10.md#p10-final-approval-20261017)；CCR审阅时未改生产源码。M2-P1 设计讨论已开始。
 
 > **想用某个工具/流程时先查 §3「调试技术目录」**：每项给出用途、精确用法、产物与详见文档；
 > 常用输出行见 §4，使用约定（gitignore/生成物/超时）见 §6。
@@ -37,19 +31,7 @@
 
 ## 2. 快速命令
 
-以下从 `npc/verif` 执行。裸核按用例核对写入签名，SDRAM 和 ISA 入口会传播失败。SoC `sim` 含课程自动提交钩子，隔离回归详见[整机证据](records/process/system_repairs_20261212/integration/README.md)。
-
-```bash
-make run T=cache_data        # 裸核单例，含结果签名
-make                         # 裸核全部 15 例
-make fst T=cache_data        # 裸核 + FST 波形
-make ptest T=pmem_stress      # 主存模式（0x80000000 boot）
-make assert                  # 断言回归（12 个断言源文件，assert-cache 含 bug1 检查）
-make formal                  # 形式化四件
-TARGET=npc DIFF=0 ./riscv_tests_run.sh      # riscv-tests 67 例（NPC 自校验）
-make -C ../ perf             # SoC 性能：microbench test（历史 r=3.5 记录 18,318,000/1,352,016）
-cd sdram && ./run.sh         # SDRAM AXI 定向回归
-```
+[从 `npc/verif` 运行的命令](../../agent/skills/simulation/README.md#quick) · [从工作区根目录运行的命令与 Git 副作用](../../agent/skills/simulation/README.md#soc)
 
 ## 3. 调试技术目录（用途 / 用法 / 产物 / 详见）
 
@@ -151,6 +133,8 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
 
 | 位置 | 内容 |
 |---|---|
+| [Agent 操作目录](../../agent/README.md) · [工作流](docs/WORKFLOW_POLICY.md) | 接管、执行、协作与留档 |
+| [原阶段记录](records/process/project-history/README.md) · [缺陷复盘](records/knowledge/npc-defects/README.md) · [验证策略](docs/verification-strategy/README.md) | 三级 README 的专题正文 |
 | [全项目审阅](records/process/system_review_20261212/README.md) · [开发路线](records/process/system_review_20261212/roadmap/README.md) | 2026-12-12 静态复核、当前勘误、功能与验证阶段建议 |
 | [`docs/`](./docs/) | **活跃文档**：`PROJECT_OVERVIEW.md`（总览/现状与目标/文档索引——先看这个）、`DEBUG_WORKFLOW.md`（开关/启动链/硬件经验/阶段记录）、`RUN_GUIDE.md`（各测试程序编译运行速查）、`VERIF_TESTS.md`（验证体系：微测试/断言/形式化/SDRAM TB）、`WORKFLOW_POLICY.md`（推进工作流政策 + **文档资产整理 SOP**）、`LINUX_PLAN.md`（**顶层计划：双端启动 Linux + 体系结构优化，M0~M8**）、`LINUX_M1_PLAN.md`（M1已结档，保留原位）、[`LINUX_M2_PLAN.md`](docs/LINUX_M2_PLAN.md)（M2六Phase计划，2026-10-21 v0.2已确认、P1设计Active；人工RTL/验证、AI设计审查）、`RISCV_TESTS_PLAN.md`（套件引入计划与 R-1~R-5 状态）、`ARCH_OPT_BACKLOG.md` + `arch_opt/`（优化台账与子文档）；**历史阶段计划（已全部结档）**：`B3_PLAN.md`/`STAGE_B3_CACHE_PERF.md`/`B4_PLAN.md`/`B4_Q7_PLAN.md`/`OPT08_PLAN.md`（❌ 否决留档） |
 | [`linux/dtb/`](./linux/dtb/) | **M1-P2 NEMU native DTS 源码/目标配置**：P8已增加UART/MTIMER和console，使用见其README |
@@ -161,6 +145,32 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
 
 整机（SoC 全系统仿真 / difftest / NVBoard）与 AM 应用的运行方式见仓库级文档：根 `README.md` → `npc/README.md` → `docs/RUN_GUIDE.md`。
 
+<a id="topics"></a>
+### 验证与调试专题索引
+
+原 [NPC §6](../README.md#6-验证与调试文档索引npcverif) 的专题表。表内 `verif/` 开头的路径以 `npc/` 为基准。
+
+| 文档 | 内容 | 进度 |
+|---|---|---|
+| [全项目审阅](records/process/system_review_20261212/README.md)与[候选路线](records/process/system_review_20261212/roadmap/README.md) | 2026-12-12 基线、证据边界、后续多核超标量乱序核及验证计划 | 静态核对，未启动开发 |
+| [项目总览](docs/PROJECT_OVERVIEW.md) | **项目整体介绍（入口）**：组件地图、阶段 A–K 进度总表、文档索引、快速开始、关键事实 | ✅ 现行 |
+| [`verif/docs/RUN_GUIDE.md`](docs/RUN_GUIDE.md) | **运行速查**：cpu-tests/am-tests/microbench/rt(PSRAM+SDRAM)/test_prog/npc sim/verif 的编译运行命令 + 参数 + 常见坑 | ✅ 现行 |
+| [`verif/docs/DEBUG_WORKFLOW.md`](docs/DEBUG_WORKFLOW.md) | 权威验证链路、数据逐级定位法、波形/编译开关管理（DIFF/WAVE/WITH_TRACE/WITH_SDL）、LDS/BOOT_S 链接启动、程序启动流程、硬件经验 | 现行，持续更新 |
+| [`verif/docs/VERIF_TESTS.md`](docs/VERIF_TESTS.md) | 测试体系（verif 微测试/断言/形式化；运行命令见 RUN_GUIDE） | 现行 |
+| [`verif/docs/B3_PLAN.md`](docs/B3_PLAN.md) | **B3 阶段**：分阶段计划与完成状态（阶段 1–7 ✅；**阶段 8 P-A~P-H 全部完成**，E4 落地按用户裁决暂停） | ✅ 结案 |
+| [`verif/docs/STAGE_B3_CACHE_PERF.md`](docs/STAGE_B3_CACHE_PERF.md) | B3 讲义必做题全清单 → 现状映射（34 项）+ P-A~P-H 任务计划表 + §2 参数化分析 | ✅ 全部有产出/豁免 |
+| [`verif/docs/B4_PLAN.md`](docs/B4_PLAN.md) | **B4 阶段（已结档）**：讲义 36 项现状映射 + Q1–Q7 阶段表；结档证据见 `records/process/B4_Q7_CLOSE.md` | ✅ 结档 |
+| [`verif/docs/ARCH_OPT_BACKLOG.md`](docs/ARCH_OPT_BACKLOG.md) + `arch_opt/` | **架构优化总台账**：OPT-01~19 收益/状态/决策日志 + 各专题子文档（时序/几何/微架构/前端/布局/ISA） | ✅ 现行 |
+| [`verif/docs/RISCV_TESTS_PLAN.md`](docs/RISCV_TESTS_PLAN.md) | **riscv-tests 引入计划与 R-1~R-5 状态**（NPC 历史 `66 PASS/0 FAIL/1 SKIP`）；结果表 `records/process/RISCV_TESTS_RESULT_{npc,nemu}.md` | ✅ 完成 |
+| [`verif/docs/WORKFLOW_POLICY.md`](docs/WORKFLOW_POLICY.md) | 开发推进工作流政策（计划先行/阶段停点/留档/上下文管理与交接） | ✅ 现行 |
+| [`verif/cachesim/README.md`](cachesim/README.md) | cachesim 用法/配置/成本模型/对账口径（P-E E1 历史样本对账） | ✅ 现行 |
+| [`verif/records/README.md`](records/README.md) | **归档入口**：process/knowledge 分区说明 + 工具链状态 + 2026-09-21 结构化重构记录 | ✅ 现行 |
+| [`verif/records/process/README.md`](records/process/README.md) | 过程日志索引：**按项目推进顺序**（访存→外设→B3 阶段1–8（P-A~P-H 计划→结果→附件）→ONScripter→环境）+ 权威/快照/被取代表 | ✅ 现行 |
+| [`verif/records/knowledge/README.md`](records/knowledge/README.md) | 经验索引：B3 性能链（含被取代标注）/工具入门/工程方法/跨平台旧案 + 按阶段经验地图 | ✅ 现行 |
+| [`verif/records/process/STAGE_H_ONWARDS_TASKS.md`](records/process/STAGE_H_ONWARDS_TASKS.md) | 讲义阶段 H–K 的任务定义与实现路径 + 完成记录 | H–J5 ✅；K 🔶（ChipLink 结构保证） |
+| [`verif/records/knowledge/MEM_PIPELINE_OPT.md`](records/knowledge/MEM_PIPELINE_OPT.md) | 访存流水线性能分析与优化方向（方法论/浪费点清单；**架构现状已按 P-D 更新为 AXI SDRAM**） | 审计完成；P-D/P-F 已落地部分方向 |
+| [`verif/README.md`](README.md) | verif 目录结构与文件功能总索引 + **调试技术目录（用途/用法/产物/详见）** + 输出行速查 + 使用约定 | ✅ 现行 |
+
 ## 6. 使用约定
 
 - **文档入库范围**：`npc/.gitignore` 只放行各级 `README.md` 与代码/脚本白名单；`docs/`、`records/` 下其余
@@ -170,7 +180,3 @@ cd sdram && ./run.sh         # SDRAM AXI 定向回归
   clean clone 需先具备对应脚本；riscv-tests 链接脚本由 `riscv_tests_build.sh` 当场生成，不受影响。
 - **超时口径**：裸核 `VTB_MAXT`（默认 400000；波形 30000）；SoC `SIM_END`（半周期计数）；riscv runner
   `MAXCYC×2` + `WALL=120s` 双看门狗。超时一律当"未判定"，不算 PASS。
-
-2026-10-22独立NPC审阅：[NCR整体计划](docs/NPC_CORRECTNESS_REVIEW_PLAN.md)、[U1结果/三层矩阵/发现与修复候选](records/process/npc_correctness_review/README.md)。首单元Completed、确认/commit Pending，整体Partial；本轮只读审阅，无新动态验收或修复。
-
-2026-10-22：[Linux前置审阅计划](docs/LINUX_PREREQUISITE_REVIEW_PLAN.md)及[U1报告/矩阵](records/process/linux_prerequisite_review/README.md)已落档；整体Partial，不完成M2-P1或改变人工实现/验证边界。

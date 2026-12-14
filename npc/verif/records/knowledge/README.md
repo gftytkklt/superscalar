@@ -68,3 +68,8 @@
 - [API 与调用端复核](../process/system_followup_20261212/ons/README.md)用源码重编结果验证用户事件边界，另见[裸命令与路径查找](../process/system_followup_20261212/navy/README.md)。
 - [RT 引导单变量对照](../process/system_regression_20261212/compare/README.md)用同一镜像、两种延迟和总线握手记录定位无效 RLAST 引发的重复回写。
 - [VGA 逐点复核](../process/system_regression_20261212/nvboard/README.md)将管脚输出、接收器计数与离屏帧区分，复现复位采样造成的十像素偏移。
+
+
+## NPC 缺陷复盘索引
+
+[历史缺陷、修复与已排除项](npc-defects/README.md)沿用 [NPC §3](../../../README.md#3-历史缺陷与修复) 编号。[验证策略与证据限制](../../docs/verification-strategy/README.md)保留原 §5 口径。
