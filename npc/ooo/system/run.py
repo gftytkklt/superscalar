@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Rebuild one isolated NEMU REF and compare both core models on identical images."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+from oracle import events, require
+
+BUILD = Path("build/p2")
+NEMU = Path("../../nemu")
+MODELS = ("old", "ooo")
+PROGRAMS = ("shift_fwd", "bug3_div", "lduse_fwd", "cache_data", "cache_probe")
+ORACLE = [sys.executable, "-B", "system/oracle.py"]
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def invoke(log, args, marker, fail=False):
+    with log.open("w") as f:
+        print(json.dumps(list(map(str, args))), file=f, flush=True)
+        p = subprocess.run(args, stdout=f, stderr=subprocess.STDOUT, timeout=150)
+    lines = log.read_text().splitlines()[1:]
+    hits = [line for line in lines if line.startswith(marker)]
+    require(p.returncode == int(fail) and len(hits) == 1 and
+            not any(s.startswith("[PASS]" if fail else "[FAIL]") for s in lines),
+            f"expected {marker} in {log}, rc={p.returncode}: {lines[-3:]}")
+    return hits[0]
+
+
+def physical(trace, bus, name):
+    # The SRAM path must account for every strobed byte, including zeros.
+    # Only cache_probe evicts a dirty PSRAM line in this directed suite.
+    direct, dirty, actual = [], bytearray(32), []
+    for line in trace.read_text().splitlines():
+        row = line.split()
+        if row[1] != "S":
+            continue
+        value, addr, mask = (int(x, 16) for x in row[5:8])
+        for i in range(mask.bit_length()):
+            b = value >> (8 * i) & 255
+            if 0x0f000000 <= addr < 0x0f002000:
+                direct.append((addr + i, b))
+            if 0x80000000 <= addr < 0x80000020:
+                dirty[addr + i - 0x80000000] = b
+    expected = list(enumerate(dirty, 0x80000000)) if name == "cache_probe" else []
+    aw = responses = 0
+    for line in bus.read_text().splitlines():
+        row = line.split()
+        aw += row[1] == "AW"
+        responses += row[1] == "B"
+        if row[1] == "W":
+            addr = int(row[2], 16) & ~7
+            data, mask = (int(x, 16) for x in row[4:6])
+            require(mask, "empty AXI write")
+            actual.extend((addr + i, data >> (8 * i) & 255)
+                          for i in range(8) if mask >> i & 1)
+    require(aw == responses and actual == expected + direct, f"physical writes: {bus}")
+    return len(actual)
+
+
+def rejected(name, action, reason):
+    try:
+        action()
+    except ValueError as error:
+        require(reason in str(error), f"{name} failed for wrong reason: {error}")
+    else:
+        raise ValueError(f"{name} accepted")
+    print(f"[PASS] rejected {name}")
+
+
+class Suite:
+    def __init__(self, out):
+        self.out = out
+        ref = out / "ref"
+        ref.mkdir()
+        invoke(out / "build.log", ORACLE + ["build", ref], "[PASS] built isolated ")
+        self.inputs = {m: BUILD / m / "Vp2_top" for m in MODELS}
+        self.inputs.update({name: Path(f"build/img/{name}.bin") for name in PROGRAMS})
+        self.inputs.update(ref=ref / "ref.so", config=ref / "ref.config")
+        self.hashes = {key: sha(path) for key, path in self.inputs.items()}
+        require(self.hashes["old"] != self.hashes["ooo"], "identical model binaries")
+        paths = [Path("Makefile"), Path("../vsrc/ysyx_22040750.v"), Path("../verif/tb_signatures.h"),
+                 Path("sim/cache_tb.sv"), BUILD / "old_soc.v", BUILD / "ooo_soc.v",
+                 NEMU / "tests/m1_p9_ref.py", NEMU / "configs/riscv64-ref_defconfig",
+                 NEMU / "src/cpu/difftest/ref.c", *Path("rtl").glob("*.sv"), *Path("system").glob("*.*"),
+                 *(Path(f"../verif/tests/{name}.S") for name in PROGRAMS[:-1])]
+        files = {str(p): sha(p) for p in sorted(paths)}
+        files.update({str(path): self.hashes[key] for key, path in self.inputs.items()})
+        (out / "inputs.json").write_text(json.dumps(files, indent=2) + "\n")
+
+    def verified(self, key, candidate=None):
+        path = candidate or self.inputs[key]
+        require(sha(path) == self.hashes[key], f"{key} identity mismatch")
+        return path
+
+    def simulate(self, model, name, delay, prefix, *, image=None, fault="none", failure=None):
+        binary = self.verified(model)
+        args = [binary, image or self.verified(name), prefix.with_suffix(".trace"),
+                prefix.with_suffix(".bus"), str(delay), fault, name]
+        return invoke(prefix.with_suffix(".log"), args,
+                      failure or f"[PASS] model {model} ", bool(failure))
+
+    def check(self, name, left, right, log, failure=False):
+        args = ORACLE + ["check", self.verified("ref"), self.verified(name), left, right]
+        return invoke(log, args, "[FAIL] oracle " if failure else "[PASS] oracle ", failure)
+
+    def compare(self):
+        for name in PROGRAMS:
+            for delay in (0, 3):
+                base = f"{name}-{delay}"
+                traces, cycles, writes = [], [], []
+                for m in MODELS:
+                    prefix = self.out / f"{base}-{m}"
+                    marker = self.simulate(m, name, delay, prefix)
+                    traces.append(prefix.with_suffix(".trace"))
+                    cycles.append(marker.split("cycle=")[1].split()[0])
+                    writes.append(physical(traces[-1], prefix.with_suffix(".bus"), name))
+                result = self.check(name, *traces, self.out / f"{base}.log")
+                require(writes[0] == writes[1], "physical write byte count")
+                print(f"{result} delay={delay} old/ooo={cycles[0]}/{cycles[1]} written={writes[0]}B")
+
+    def exceptions(self):
+        # LUI x1, ... ; LD x2,0(x1) / SD x0,0(x1) / JALR x0,0(x1)
+        ld, sd, jump = 0x0000b103, 0x0000b023, 0x00008067
+        cases = {
+            "fetch-zero": ([jump], 1, 0),
+            "fetch-sram": ([0x0f0000b7, jump], 1, 0x0f000000),
+            "read-clint": ([0x020000b7, ld], 5, None),
+            "read-high-alias": ([0x800000b7, ld], 5, None),
+            "read-end": ([0x310000b7, ld], 5, None),
+            "write-flash": ([0x300000b7, sd], 7, None),
+            "write-end": ([0x0f0020b7, sd], 7, None),
+            "write-high-alias": ([0x800000b7, sd], 7, None),
+        }
+        for key, (code, cause, target) in cases.items():
+            prefix = self.out / key
+            image = prefix.with_suffix(".bin")
+            image.write_bytes(struct.pack(f"<{len(code)}I", *code))
+            self.simulate("ooo", "exception", 3, prefix, image=image)
+            trace = list(events(prefix.with_suffix(".trace")))
+            n = len(code) if target is not None else len(code) - 1
+            require(len(trace) == n + 1 and all(row[:3] == ("R", 0x30000000 + 4*i, code[i])
+                    for i, row in enumerate(trace[:-1])), f"{key} prefix")
+            pc, insn = (target, 0) if target is not None else (0x30000000 + 4*n, code[-1])
+            require(trace[-1] == ("T", pc, insn, 0, 0, cause, None), f"{key} trap")
+            for row in prefix.with_suffix(".bus").read_text().splitlines():
+                _, kind, addr, *_ = row.split()
+                require(kind in ("AR", "R") and 0x30000000 <= int(addr, 16) < 0x31000000,
+                        f"{key} leaked access")
+            print(f"[PASS] ooo {key} pc={pc:#x} cause={cause}")
+
+    def negatives(self):
+        rejected("wrong-model", lambda: self.verified("ooo", self.inputs["old"]), "ooo identity")
+        other = self.out / "changed.so"
+        other.write_bytes(self.inputs["ref"].read_bytes() + b"unexpected version")
+        rejected("wrong-ref", lambda: self.verified("ref", other), "ref identity")
+        rejected("wrong-image", lambda: self.verified("shift_fwd", self.inputs["bug3_div"]),
+                 "shift_fwd identity")
+        base = self.out / "shift_fwd-0-ooo"
+        trace, bus = base.with_suffix(".trace"), base.with_suffix(".bus")
+        rows = trace.read_text().splitlines()
+        bad = self.out / "different.trace"
+        bad.write_text("\n".join(rows[1:]) + "\n")
+        mismatch = self.check("shift_fwd", trace, bad, self.out / "different.log", True)
+        require("event 0 " in mismatch and "old=" in mismatch, "missed one-sided loss")
+        print("[PASS] rejected one-sided loss")
+        # Mutate both cores identically to exercise NEMU and structural checks.
+        for label, modified, reason in (
+            ("lost-retire", rows[1:], " PC"),
+            ("lost-trap", rows[:-1], "missing terminal trap"),
+            ("wrong-cause", rows[:-1] + [rows[-1][:-1] + "2"], " EBREAK"),
+            ("wrong-terminal", rows[:-1] + [rows[-1].replace(" 100073 ", " 73 ")], " instruction"),
+            ("lost-store", [s for s in rows if " S " not in s], "missing memory request"),
+            ("wrong-result", [rows[0].replace(" 5 30000000 ", " 5 30000001 ")] + rows[1:], "x5 RTL="),
+            ("extra-store", ["1 S 0 0 0 1 2000000 1 0"] + rows, "memory="),
+        ):
+            bad = self.out / f"{label}.trace"
+            bad.write_text("\n".join(modified) + "\n")
+            line = self.check("shift_fwd", bad, bad, self.out / f"{label}.log", True)
+            require(reason in line, f"{label} failed for wrong reason: {line}")
+            print(f"[PASS] rejected {label}")
+        bad_bus = self.out / "extra-write.bus"
+        bad_bus.write_text(bus.read_text() + "99 W 0xf000010 0 0x0 0xff 1\n")
+        rejected("extra-AXI-write", lambda: physical(trace, bad_bus, "shift_fwd"), "physical writes")
+        for m in MODELS:
+            for fault, msg in (("rresp", "AXI RRESP"), ("bresp", "AXI BRESP"),
+                               ("timeout", "watchdog timeout")):
+                self.simulate(m, "shift_fwd", 3, self.out / f"{m}-{fault}", fault=fault,
+                              failure="[FAIL] " + msg)
+                print(f"[PASS] rejected {m} {fault}")
+
+
+def main():
+    out = Path(tempfile.mkdtemp(prefix="run-", dir=BUILD))
+    print(f"Evidence {out}", flush=True)
+    native = [NEMU / ".config", NEMU / "build/riscv64-nemu-interpreter-so",
+              NEMU / "build/riscv64-nemu-interpreter"]
+    def state():
+        return {str(p): sha(p) if p.is_file() else None for p in native}
+    before = state()
+    try:
+        suite = Suite(out)
+        suite.compare()
+        suite.exceptions()
+        suite.negatives()
+        for key in suite.inputs:
+            suite.verified(key)
+    finally:
+        require(state() == before, "native NEMU files changed")
+    print("[PASS] system and native NEMU file checks")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        sys.exit(f"[FAIL] {error}")

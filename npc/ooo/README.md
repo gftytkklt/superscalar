@@ -1,6 +1,6 @@
 # 单宽乱序 RV64 整数核
 
-[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [原核](../README.md)
+[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [原核](../README.md)
 
 `ooo_core` 是独立、可综合的单 hart 原型。它可以从 `0x30000000` 执行整数程序，越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。双核、双发射、A、特权、Sv39 和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
 
@@ -12,6 +12,7 @@
 make -C npc/ooo lint
 make -C npc/ooo DIV=legacy lint
 make -C npc/ooo compare
+make -C npc/ooo system
 make -C npc/ooo -j2 DIV=legacy ppa
 make -C npc/ooo -j2 DIV=compact ppa
 ```
@@ -34,7 +35,7 @@ make -C npc/ooo -j2 DIV=compact ppa
 1. [顶层](rtl/ooo_core.sv)每拍最多派发、发射、完成、退休各一条。ROB 深度为 2 的幂，本阶段实测 4、8。每个槽保存 PC、指令、源标签、目的寄存器、值与异常。派发先取源映射，再覆盖目的映射。x0 不分配映射。满队列即使同拍退休也等到下一拍再收指令。
 2. 源值来自已完成的生产者，或来自架构 GPR。生产者退休时撤销对其槽位的依赖，同拍派发也处理这个边界。较新的同名生产者可提前完成，但无法抢先退休并覆盖尚需读取的旧值。只有最新写者退休时才清映射。
 3. [执行单元](rtl/ooo_execute.sv)处理 RV64I 整数运算、W 形式、分支、跳转、地址与异常检查。[乘除封装](rtl/ooo_mdu.sv)支持 RV64M 的 13 个编码。构建时从[原核](../vsrc/ysyx_22040750.v)提取 Booth 乘法、基 4 单元与迭代除法。旧除法器在返回时仍读取输入符号，封装为其保存符号。[紧凑版](rtl/ooo_div.sv)在启动时保存符号，以 65 位试减替代 128 位试减。两版均在请求接受后 64 拍给出除法结果。
-4. 同时只允许一个乘除请求，返回拍优先占用完成口。控制流和访存仅在队首执行，访存还须等乘除空闲。分支按顺序预取，改向时保留本条链接写回，撤销所有年轻映射、结果和在途乘除。此处没有跨冲刷返回的外部事务。接入异步总线时须重新处理请求身份。
+4. 同时只允许一个乘除请求，返回拍优先占用完成口。控制流和访存仅在队首执行，访存还须等乘除空闲。分支按顺序预取，改向时保留本条链接写回，撤销所有年轻映射、结果和在途乘除。平坦模型直接改向，缓存桥会先排空在途的旧取指。
 
 ## 端口约定
 
@@ -42,10 +43,33 @@ make -C npc/ooo -j2 DIV=compact ppa
 
 | 接口 | 有效条件与含义 |
 |---|---|
-| 取指 | `imem_addr` 给出当前 PC，`imem_valid && imem_ready` 接受对应的 32 位 `imem_data`。允许停供。改向后外部须按新地址供数。 |
+| 取指 | `imem_addr` 给出当前 PC，`imem_valid && imem_ready` 接受对应的 32 位 `imem_data`。允许停供。`imem_error` 在握手时令该槽携带取指故障。`imem_flush` 表示改向、故障暂停或停机，外部丢弃旧响应。 |
 | 数据 | `dmem_valid && dmem_ready` 同拍完成一笔。等待时保持请求。64 位字节地址，`1 << dmem_size` 为字节数，读写数据均在低位，小端。写只在 `dmem_write && !dmem_error` 的有效握手时生效。无拆分响应。 |
 | 完成 | `complete_valid` 与 `complete_pc` 用于观察乱序，包含错路或故障指令。仅 Verilator 暴露 `kill_mdu` 检查冲刷覆盖。 |
 | 退休 | `retire_valid` 交付 PC、指令、rd 和数据，rd 为 0 时忽略写值。每笔成功写存储先在不可撤销的队首握手，随后退休。 |
-| 异常 | `trap_valid` 与退休互斥，给出故障 PC 和 cause 一拍，随后停机至复位。支持目标错位 0、非法 2、EBREAK 3、读错位/访问错 4/5、写错位/访问错 6/7、ECALL 11。未实现 CSR 陷入入口。 |
+| 异常 | `trap_valid` 与退休互斥，给出故障 PC 和 cause 一拍，随后停机至复位。支持目标错位 0、取指访问错 1、非法 2、EBREAK 3、读错位/访问错 4/5、写错位/访问错 6/7、ECALL 11。未实现 CSR 陷入入口。 |
 
-本阶段使用独立指令映像和稀疏数据 RAM。FENCE 由访存串行化满足，FENCE.I 触发非法指令。无缓存、地址翻译、设备、副核或中断。本地顺序模型仅覆盖测试所需语义，尚未接入 NEMU。
+平坦回归使用独立指令映像、稀疏数据 RAM 和本地顺序模型。FENCE 由访存串行化满足，FENCE.I 触发非法指令。两种环境均无新核地址翻译、副核或中断支持。
+
+## 缓存与裸核对拍
+
+`make -C npc/ooo system` 固定使用 8 项 ROB 和紧凑除法器。先运行 `cache-unit` 与 `axi-unit`，分别构建 `old-model` 和 `ooo-model`，再由 [run.py](system/run.py) 执行对拍、越界探针和错误注入。还需仓库 NEMU 的宿主构建依赖。输出在 `build/p2/`，每次独立生成 `run-*/inputs.json`、REF、两核日志和事件文件。运行时会打印本次路径。
+
+### CPU 与缓存的接口
+
+[ooo_cache_core](rtl/ooo_cache_core.sv) 使用原 CPU 端口。I、D 各允许一笔在途。取指握手后等待缓存脉冲，ROB 满时保存指令，改向时排空旧请求。即使目标 PC 没变也不能把旧响应当成新响应。越界 PC 进入 ROB 时记录 cause 1，等到队首再报告。数据请求由不可撤销的队首发起，在缓存接收当拍只发一次，匹配读或写完成后才交付结果。读掩码在低位，写掩码与数据按地址低三位移到对应字节道。
+
+| 物理范围，含首尾 | 允许的访问 |
+|---|---|
+| 0x30000000–0x30ffffff | Flash 取指、读数据。复位 PC 为起点 |
+| 0x80000000–0x803fffff | PSRAM 可缓存读写 |
+| 0x0f000000–0x0f001fff | SRAM 直通读写 |
+
+在截为 32 位前检查完整地址。数据越界读写分别报告 5、7。原缓存没有给 CPU 返回 AXI 错误的端口，脏行写回也可晚于 store 退休。总线应答错误、超时和越界事务均使验证失败。未启用 SDRAM、MROM、CLINT 或其他设备。
+
+### 验证边界
+
+- [Makefile](Makefile) 在构建目录生成两份原顶层。两份都在 CPU 和 I-cache 间对零 PC 同步拉低 ready 与 valid，防止旧核 EBREAK 提前跳到初始 mtvec 占住共享读通道。[p2_top](system/p2_top.sv) 断言只有原核发出有效断点才允许出现该请求。新核版本仅另换 CPU 实例类型。保留缓存、SRAM 阵列、仲裁、总线转换与主口，原工程选源和整机顶层不变。
+- [AXI 存储模型](system/axi.h) 按实际握手更新字节，读写方向各一笔，先收 AW 再收 W。模拟自然对齐单拍与 INCR 突发，分别测试零延迟和各通道插 3 拍。每个用例从全零 RAM 和同一 Flash 镜像开始。此模型未模拟实际 SoC 外设和芯片时序。
+- [采样器](system/tb_system.cpp) 在上升沿前记录 `cycle kind pc insn rd data addr mask cause`，除种类外均为十六进制。R 为正常退休，T 为独立陷入，L/S 为缓存接受的读写。L/S 按字节地址右对齐，L 的数据通过退休写回核对。另存 `.bus` 记录 AXI 五通道握手，物理回写和指令 store 分开核验。定向测试的物理检查按实际程序预期的直通写入与脏行驱逐顺序执行。
+- [oracle.py](system/oracle.py) 复用 [NEMU 隔离构建](../../nemu/tests/m1_p9_ref.py) 的 riscv64-ref_defconfig 和无设备共享库，每次对拍启用新进程，按既有 init(0)、33 个 64 位字的 PC/GPR 接口逐条执行。按程序序关联数据事件，不按周期或相同 PC 合并。EBREAK 只核 PC、编码和两核 cause 3，终止时检查实际写入签名，不调用 REF 的退出路径。原整机退出约定不变。

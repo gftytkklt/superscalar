@@ -40,7 +40,7 @@ static void run(Vooo_core &dut, const std::string &name, const Code &code,
     Registers x{};
     Memory ram;
     Signature sig;
-    dut.clk = dut.imem_valid = dut.dmem_ready = dut.dmem_error = 0;
+    dut.clk = dut.imem_valid = dut.imem_error = dut.dmem_ready = dut.dmem_error = 0;
     dut.imem_data = dut.dmem_rdata = 0;
     dut.rst = 1;
     dut.eval();  // Establish a low clock before the first synchronous reset.

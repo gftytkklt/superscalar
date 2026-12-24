@@ -1,0 +1,83 @@
+// Bare-core verification shell. Keep the original core-to-AXI path intact.
+// All events describe the rising edge at which the probed transfer occurs.
+module p2_top (
+    input wire clock, reset,
+    input wire io_master_awready, io_master_wready, io_master_bvalid,
+    input wire [3:0] io_master_bid,
+    input wire [1:0] io_master_bresp,
+    input wire io_master_arready, io_master_rvalid, io_master_rlast,
+    input wire [3:0] io_master_rid,
+    input wire [1:0] io_master_rresp,
+    input wire [63:0] io_master_rdata,
+    output wire io_master_awvalid, io_master_wvalid, io_master_wlast,
+    output wire io_master_bready, io_master_arvalid, io_master_rready,
+    output wire [3:0] io_master_awid, io_master_arid,
+    output wire [31:0] io_master_awaddr, io_master_araddr,
+    output wire [7:0] io_master_awlen, io_master_arlen, io_master_wstrb,
+    output wire [2:0] io_master_awsize, io_master_arsize,
+    output wire [1:0] io_master_awburst, io_master_arburst,
+    output wire [63:0] io_master_wdata,
+    output wire retire, trap, load_req, store_req,
+    output wire [63:0] pc, cause, result, store_data,
+    output wire [31:0] insn, addr,
+    output wire [4:0] rd,
+    output wire [7:0] mask,
+    output wire is_ooo
+);
+    ysyx_22040750 dut (
+        .io_interrupt(1'b0),
+        .io_slave_awready(), .io_slave_awvalid('0), .io_slave_awid('0),
+        .io_slave_awaddr('0), .io_slave_awlen('0), .io_slave_awsize('0),
+        .io_slave_awburst('0), .io_slave_wready(), .io_slave_wvalid('0),
+        .io_slave_wdata('0), .io_slave_wstrb('0), .io_slave_wlast('0),
+        .io_slave_bready('0), .io_slave_bvalid(), .io_slave_bid(), .io_slave_bresp(),
+        .io_slave_arready(), .io_slave_arvalid('0), .io_slave_arid('0),
+        .io_slave_araddr('0), .io_slave_arlen('0), .io_slave_arsize('0),
+        .io_slave_arburst('0), .io_slave_rready('0), .io_slave_rvalid(),
+        .io_slave_rid(), .io_slave_rresp(), .io_slave_rdata(), .io_slave_rlast(),
+        .*
+    );
+
+    assign load_req = dut.cpu_mem_ready && dut.cpu_rreq;
+    assign store_req = dut.cpu_mem_ready && dut.cpu_wreq;
+    assign addr = dut.mem_addr;
+    assign mask = store_req ? dut.cpu_wmask : dut.cpu_rmask;
+    assign store_data = dut.mem_wdata;
+`ifdef P2_OOO
+    assign is_ooo = 1;
+    assign retire = dut.cpu_core_e.core.retire_valid;
+    assign trap = dut.cpu_core_e.core.trap_valid;
+    assign pc = trap ? dut.cpu_core_e.core.trap_pc : dut.cpu_core_e.core.retire_pc;
+    assign insn = dut.cpu_core_e.core.retire_insn;
+    assign cause = {60'b0, dut.cpu_core_e.core.trap_cause};
+    assign rd = dut.cpu_core_e.core.retire_rd;
+    assign result = dut.cpu_core_e.core.retire_data;
+`else
+    assign is_ooo = 0;
+    wire breakpoint_issue = dut.cpu_core_e.IF_ID_valid && !dut.cpu_core_e.IF_ID_bubble &&
+        dut.cpu_core_e.ID_EX_allowin && dut.cpu_core_e.csr_intr &&
+        dut.cpu_core_e.csr_intr_no == 3 && dut.cpu_core_e.IF_ID_inst == 32'h00100073;
+    reg breakpoint_pending;
+    always @(posedge clock) begin
+        if (reset) breakpoint_pending <= 0;
+        else if (breakpoint_issue) breakpoint_pending <= 1;
+    end
+    assign retire = dut.cpu_core_e.difftest_valid && !dut.cpu_core_e.MEM_WB_csr_intr;
+    assign trap = dut.cpu_core_e.difftest_valid && dut.cpu_core_e.MEM_WB_csr_intr;
+    assign pc = {32'b0, dut.cpu_core_e.MEM_WB_pc};
+    assign insn = dut.cpu_core_e.MEM_WB_inst;
+    assign cause = dut.cpu_core_e.MEM_WB_csr_intr_no;
+    assign rd = dut.cpu_core_e.MEM_WB_reg_wen ? dut.cpu_core_e.MEM_WB_rd_addr : 0;
+    assign result = dut.cpu_core_e.wr_data;
+`endif
+    always @(posedge clock) begin
+        if (!reset && dut.cpu_pc_valid && dut.cpu_pc[31:24] != 8'h30) begin
+`ifdef P2_OOO
+            $fatal(1, "new core requested non-Flash instruction");
+`else
+            if (dut.cpu_pc != 0 || !(breakpoint_issue || breakpoint_pending))
+                $fatal(1, "unexpected legacy fetch outside Flash");
+`endif
+        end
+    end
+endmodule

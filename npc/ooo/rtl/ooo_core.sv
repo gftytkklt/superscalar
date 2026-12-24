@@ -6,8 +6,8 @@ module ooo_core #(
 ) (
     input  wire        clk, rst,
     output wire [63:0] imem_addr,
-    output wire        imem_ready,
-    input  wire        imem_valid,
+    output wire        imem_ready, imem_flush,
+    input  wire        imem_valid, imem_error,
     input  wire [31:0] imem_data,
 
     output wire        dmem_valid, dmem_write,
@@ -35,7 +35,7 @@ module ooo_core #(
         OP = 7'h33, OP_W = 7'h3b, OP_IMM = 7'h13, OP_IMM_W = 7'h1b;
 
     reg [63:0] fetch_pc;
-    reg halted;
+    reg halted, fetch_faulted;
     reg [T-1:0] head, tail;
     reg [ROB_DEPTH-1:0] live, done, fault;
     reg [63:0] pc [0:ROB_DEPTH-1];
@@ -70,9 +70,12 @@ module ooo_core #(
     // Dispatch. A just-retired producer will be in the architectural file
     // before this instruction can issue, including on a simultaneous WAW.
     assign imem_addr = fetch_pc;
-    assign imem_ready = !rst && !halted && !flush && !live[tail];
+    assign imem_flush = flush || halted || fetch_faulted;
+    assign imem_ready = !rst && !imem_flush && !live[tail];
     wire dispatch = imem_valid && imem_ready;
-    wire [6:0] op = imem_data[6:0];
+    // A failed fetch carries no instruction bits or register dependencies.
+    // Its completed ROB slot can be squashed by an older branch or exception.
+    wire [6:0] op = imem_error ? 7'b0 : imem_data[6:0];
     wire [4:0] rs1 = imem_data[19:15], rs2 = imem_data[24:20];
     wire reg_op = op == OP || op == OP_W;
     wire immediate = op == OP_IMM || op == OP_IMM_W;
@@ -173,7 +176,8 @@ module ooo_core #(
             tail <= 0;
             redirect_pending <= 0;
             halted <= !rst && trap_valid;
-            fetch_pc <= rst ? RESET_PC : redirect_pc;
+            fetch_faulted <= 0;
+            fetch_pc <= rst ? RESET_PC : (trap_valid ? fetch_pc : redirect_pc);
         end else begin
             if (retire_valid) begin
                 live[head] <= 0;
@@ -191,9 +195,14 @@ module ooo_core #(
             if (dispatch) begin
                 fetch_pc <= fetch_pc + 4;
                 live[tail] <= 1;
-                done[tail] <= 0;
+                done[tail] <= imem_error;
+                if (imem_error) begin
+                    fetch_faulted <= 1;
+                    fault[tail] <= 1;
+                    cause[tail] <= 4'd1;
+                end
                 pc[tail] <= fetch_pc;
-                insn[tail] <= imem_data;
+                insn[tail] <= imem_error ? 32'b0 : imem_data;
                 rd[tail] <= dest;
                 is_mdu[tail] <= muldiv;
                 is_mem[tail] <= op == LOAD || op == STORE;

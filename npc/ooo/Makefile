@@ -33,7 +33,8 @@ $(LEGACY): ../vsrc/ysyx_22040750.v Makefile
 	@mkdir -p $(@D)
 	awk '/^module ysyx_22040750_(radix2_div|radix4_unit|booth_mul_serial)\(/ {copy=1; n++} copy {print} /^endmodule/ {copy=0} END {exit (n!=3)}' $< > $@
 
-$(BUILD)/img/%.bin: ../verif/tests/%.S Makefile
+vpath %.S ../verif/tests system
+$(BUILD)/img/%.bin: %.S Makefile
 	@mkdir -p $(@D)
 	$(CROSS)gcc -march=rv64im -mabi=lp64 -nostdlib -static -Wl,--build-id=none,-Ttext=0x30000000 -o $@.elf $<
 	$(CROSS)objcopy -O binary -j .text $@.elf $@
@@ -60,3 +61,42 @@ test4 test8: test%: $(RTL) $(IMAGES) sim/tb.cpp sim/reference.h ../verif/tb_sign
 
 ppa4 ppa8: ppa%: $(RTL) ppa.py
 	python3 ppa.py --depth $* --divider $(DIV) --out $(OUT)/ppa$* $(RTL)
+
+# Both bare harnesses backpressure PC=0 *before* I-cache arbitration.
+# Legacy EBREAK redirects to reset mtvec while older data misses may be live.
+# p2_top checks this is the only reason a zero PC can be offered.
+P2 := $(BUILD)/p2
+SOC := ../vsrc/ysyx_22040750.v
+CORE := $(filter-out $(LEGACY),$(RTL)) rtl/ooo_cache_core.sv
+P2_IMAGES := $(IMAGES) $(BUILD)/img/cache_data.bin $(BUILD)/img/cache_probe.bin
+.PHONY: system old-model ooo-model cache-unit axi-unit
+system: cache-unit axi-unit old-model ooo-model $(P2_IMAGES)
+	python3 -B system/run.py
+
+$(P2)/old_soc.v: $(SOC) Makefile
+	@mkdir -p $(@D)
+	awk '/\.I_pc_ready\(cpu_pc_ready\)/{a++; print "        .I_pc_ready(cpu_pc_ready && cpu_pc != 0),"; next} \
+	     /\.I_cpu_pc_valid\(cpu_pc_valid\)/{b++; print "        .I_cpu_pc_valid(cpu_pc_valid && cpu_pc != 0),"; next} \
+	     {print} END{exit a!=1 || b!=1}' $< > $@
+$(P2)/ooo_soc.v: $(P2)/old_soc.v
+	awk '/^[[:space:]]*ysyx_22040750_cpu_core cpu_core_e\(/{n++; sub(/ysyx_22040750_cpu_core/, "ooo_cache_core")} {print} END{exit n!=1}' $< > $@
+
+old-model: $(P2)/old_soc.v
+old-model: SOURCES := $(P2)/old_soc.v
+ooo-model: SOURCES := -DP2_OOO $(P2)/ooo_soc.v $(CORE)
+ooo-model: $(P2)/ooo_soc.v
+old-model ooo-model: %-model: system/p2_top.sv system/tb_system.cpp system/axi.h
+	@mkdir -p $(P2)
+	verilator --cc --exe --build -j $(JOBS) --top-module p2_top --assert \
+	  --Mdir $(P2)/$* --timescale 1ns/1ns --no-timing -Wno-fatal -Wno-DECLFILENAME \
+	  -CFLAGS "-std=c++17 -I$(abspath ../verif)" $(SOURCES) system/p2_top.sv $(abspath system/tb_system.cpp)
+
+cache-unit: $(RTL) rtl/ooo_cache_core.sv sim/cache_tb.sv
+	@mkdir -p $(P2)
+	iverilog -g2012 -s cache_tb -o $(P2)/cache_tb sim/cache_tb.sv rtl/ooo_cache_core.sv $(RTL)
+	vvp $(P2)/cache_tb
+
+axi-unit: system/axi_test.cpp system/axi.h ../verif/tb_signatures.h
+	@mkdir -p $(P2)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I../verif $< -o $(P2)/axi_test
+	$(P2)/axi_test
