@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild one isolated NEMU REF and compare both core models on identical images."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -10,7 +11,6 @@ import tempfile
 
 from oracle import events, require
 
-BUILD = Path("build/p2")
 NEMU = Path("../../nemu")
 MODELS = ("old", "ooo")
 PROGRAMS = ("shift_fwd", "bug3_div", "lduse_fwd", "cache_data", "cache_probe")
@@ -35,7 +35,7 @@ def invoke(log, args, marker, fail=False):
 
 def physical(trace, bus, name):
     # The SRAM path must account for every strobed byte, including zeros.
-    # Only cache_probe evicts a dirty PSRAM line in this directed suite.
+    # Both probes evict the first PSRAM line before any direct SRAM store.
     direct, dirty, actual = [], bytearray(32), []
     for line in trace.read_text().splitlines():
         row = line.split()
@@ -48,7 +48,7 @@ def physical(trace, bus, name):
                 direct.append((addr + i, b))
             if 0x80000000 <= addr < 0x80000020:
                 dirty[addr + i - 0x80000000] = b
-    expected = list(enumerate(dirty, 0x80000000)) if name == "cache_probe" else []
+    expected = list(enumerate(dirty, 0x80000000)) if name in ("cache_probe", "atomic_probe") else []
     aw = responses = 0
     for line in bus.read_text().splitlines():
         row = line.split()
@@ -75,21 +75,27 @@ def rejected(name, action, reason):
 
 
 class Suite:
-    def __init__(self, out):
+    def __init__(self, out, build, extra):
         self.out = out
         ref = out / "ref"
         ref.mkdir()
         invoke(out / "build.log", ORACLE + ["build", ref], "[PASS] built isolated ")
-        self.inputs = {m: BUILD / m / "Vp2_top" for m in MODELS}
-        self.inputs.update({name: Path(f"build/img/{name}.bin") for name in PROGRAMS})
+        self.inputs = {m: build / "p2" / m / "Vp2_top" for m in MODELS}
+        self.inputs.update({name: build / "img" / f"{name}.bin" for name in PROGRAMS + extra})
         self.inputs.update(ref=ref / "ref.so", config=ref / "ref.config")
         self.hashes = {key: sha(path) for key, path in self.inputs.items()}
         require(self.hashes["old"] != self.hashes["ooo"], "identical model binaries")
         paths = [Path("Makefile"), Path("../vsrc/ysyx_22040750.v"), Path("../verif/tb_signatures.h"),
-                 Path("sim/cache_tb.sv"), BUILD / "old_soc.v", BUILD / "ooo_soc.v",
+                 Path("sim/cache_tb.sv"), build / "p2/old_soc.v", build / "p2/ooo_soc.v",
                  NEMU / "tests/m1_p9_ref.py", NEMU / "configs/riscv64-ref_defconfig",
                  NEMU / "src/cpu/difftest/ref.c", *Path("rtl").glob("*.sv"), *Path("system").glob("*.*"),
                  *(Path(f"../verif/tests/{name}.S") for name in PROGRAMS[:-1])]
+        if extra:
+            isa = Path("../../am-kernels/tests/riscv-tests/isa")
+            paths.append(isa / "macros/scalar/test_macros.h")
+            paths.extend(isa / "rv64ua" / f"{n[3:]}.S" for n in extra if n.startswith("ua_"))
+            paths.extend([Path("sim/atomic_tb.sv"), NEMU / "src/isa/riscv32/inst.c",
+                          NEMU / "src/memory/vaddr.c", NEMU / "src/memory/paddr.c"])
         files = {str(p): sha(p) for p in sorted(paths)}
         files.update({str(path): self.hashes[key] for key, path in self.inputs.items()})
         (out / "inputs.json").write_text(json.dumps(files, indent=2) + "\n")
@@ -125,7 +131,7 @@ class Suite:
                 require(writes[0] == writes[1], "physical write byte count")
                 print(f"{result} delay={delay} old/ooo={cycles[0]}/{cycles[1]} written={writes[0]}B")
 
-    def exceptions(self):
+    def exceptions(self, extra):
         # LUI x1, ... ; LD x2,0(x1) / SD x0,0(x1) / JALR x0,0(x1)
         ld, sd, jump = 0x0000b103, 0x0000b023, 0x00008067
         cases = {
@@ -138,6 +144,7 @@ class Suite:
             "write-end": ([0x0f0020b7, sd], 7, None),
             "write-high-alias": ([0x800000b7, sd], 7, None),
         }
+        cases.update(extra)
         for key, (code, cause, target) in cases.items():
             prefix = self.out / key
             image = prefix.with_suffix(".bin")
@@ -195,9 +202,41 @@ class Suite:
                               failure="[FAIL] " + msg)
                 print(f"[PASS] rejected {m} {fault}")
 
+    def atomic(self, name):
+        from atomic_cases import coverage, mutations
+        args = [sys.executable, "-B", "system/atomic_oracle.py",
+                self.verified("ref"), self.verified(name)]
+        for delay in (0, 3):
+            prefix = self.out / f"{name}-{delay}"
+            marker = self.simulate("ooo", name, delay, prefix)
+            trace = prefix.with_suffix(".trace")
+            result = invoke(prefix.with_suffix(".check"), args + [trace], "[PASS] atomic ")
+            writes = physical(trace, prefix.with_suffix(".bus"), name)
+            cycles = marker.split("cycle=")[1].split()[0]
+            coverage(name, trace)
+            print(f"{result} delay={delay} cycle={cycles} written={writes}B")
+        if name == "ua_amoadd_w":
+            rejected("wrong-ua-width", lambda: coverage("ua_amoadd_d", trace), "wrong AMO or width")
+        if name == "atomic_probe":
+            for label, lines, reason in mutations(trace):
+                bad = self.out / f"{label}.trace"
+                bad.write_text("\n".join(lines) + "\n")
+                line = invoke(bad.with_suffix(".log"), args + [bad], "[FAIL] atomic ", True)
+                require(reason in line, f"{label} failed for wrong reason: {line}")
+                print(f"[PASS] rejected {label}")
+
 
 def main():
-    out = Path(tempfile.mkdtemp(prefix="run-", dir=BUILD))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--build", type=Path, default=Path("build"))
+    parser.add_argument("--atomic", action="store_true")
+    args = parser.parse_args()
+    extra, faults = (), {}
+    if args.atomic:
+        from atomic_cases import UA, fault_cases
+        require(len(UA) == 18, "incomplete RV64A AMO matrix")
+        extra, faults = ("atomic_probe", "atomic_jobs", *UA, "ua_lrsc"), fault_cases()
+    out = Path(tempfile.mkdtemp(prefix="run-", dir=args.build / ("p3" if extra else "p2")))
     print(f"Evidence {out}", flush=True)
     native = [NEMU / ".config", NEMU / "build/riscv64-nemu-interpreter-so",
               NEMU / "build/riscv64-nemu-interpreter"]
@@ -205,10 +244,12 @@ def main():
         return {str(p): sha(p) if p.is_file() else None for p in native}
     before = state()
     try:
-        suite = Suite(out)
+        suite = Suite(out, args.build, extra)
         suite.compare()
-        suite.exceptions()
+        suite.exceptions(faults)
         suite.negatives()
+        for name in extra:
+            suite.atomic(name)
         for key in suite.inputs:
             suite.verified(key)
     finally:

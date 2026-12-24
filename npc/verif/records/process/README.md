@@ -1,5 +1,7 @@
 # records/process —— 日志型归档（阶段实施/调试过程/任务提示词）
 
+> **2026-12-24 新核 OOO-P3** · [单核系统验收计划](../../docs/ooo/README.md#ooo-p3) · [单核 A 程序实测](ooo-p3/README.md) · [命令与指纹](ooo-p3/evidence/README.md)。特权、翻译、平台与 Linux 尚未验收。
+
 > **2026-12-24 新核 OOO-P2** · [接入契约](../../docs/ooo/README.md#ooo-p2-接入契约) · [三方对拍和缓存验证](ooo-p2/README.md) · [实测摘录与指纹](ooo-p2/evidence/README.md)。原核和默认 NEMU 保持。
 
 > **2026-12-24 新核 OOO-P1** · [架构与整体计划](../../docs/ooo/README.md) · [首阶段实测](ooo-p1/README.md) · [输入与报告摘录](ooo-p1/evidence/README.md)。独立单宽乱序整数原型，原核 Linux M2-P1 仍在设计讨论。

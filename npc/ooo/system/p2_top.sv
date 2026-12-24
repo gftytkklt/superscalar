@@ -17,8 +17,8 @@ module p2_top (
     output wire [2:0] io_master_awsize, io_master_arsize,
     output wire [1:0] io_master_awburst, io_master_arburst,
     output wire [63:0] io_master_wdata,
-    output wire retire, trap, load_req, store_req,
-    output wire [63:0] pc, cause, result, store_data,
+    output wire retire, trap, load_req, store_req, load_done, store_done,
+    output wire [63:0] pc, cause, result, store_data, load_data,
     output wire [31:0] insn, addr,
     output wire [4:0] rd,
     output wire [7:0] mask,
@@ -43,6 +43,9 @@ module p2_top (
     assign addr = dut.mem_addr;
     assign mask = store_req ? dut.cpu_wmask : dut.cpu_rmask;
     assign store_data = dut.mem_wdata;
+    assign load_done = dut.mem_rvalid;
+    assign store_done = dut.mem_bvalid;
+    assign load_data = dut.mem_rdata >> {dut.mem_addr[2:0], 3'b0};
 `ifdef P2_OOO
     assign is_ooo = 1;
     assign retire = dut.cpu_core_e.core.retire_valid;

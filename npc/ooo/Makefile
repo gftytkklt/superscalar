@@ -11,7 +11,8 @@ endif
 OUT := $(BUILD)/$(DIV)
 export CCACHE_DISABLE := 1
 LEGACY := $(BUILD)/legacy_mdu.v
-RTL := rtl/ooo_core.sv rtl/ooo_execute.sv rtl/ooo_mdu.sv rtl/ooo_div.sv $(LEGACY)
+RTL := rtl/ooo_core.sv rtl/ooo_execute.sv rtl/ooo_mdu.sv rtl/ooo_div.sv \
+       rtl/ooo_atomic.sv rtl/ooo_ram_map.sv $(LEGACY)
 TESTS := shift_fwd bug3_div lduse_fwd
 IMAGES := $(addprefix $(BUILD)/img/,$(addsuffix .bin,$(TESTS)))
 CROSS := riscv64-linux-gnu-
@@ -69,9 +70,37 @@ P2 := $(BUILD)/p2
 SOC := ../vsrc/ysyx_22040750.v
 CORE := $(filter-out $(LEGACY),$(RTL)) rtl/ooo_cache_core.sv
 P2_IMAGES := $(IMAGES) $(BUILD)/img/cache_data.bin $(BUILD)/img/cache_probe.bin
-.PHONY: system old-model ooo-model cache-unit axi-unit
-system: cache-unit axi-unit old-model ooo-model $(P2_IMAGES)
-	python3 -B system/run.py
+.PHONY: system atomic atomic-unit old-model ooo-model cache-unit axi-unit
+ISA := ../../am-kernels/tests/riscv-tests/isa
+UA := lrsc $(foreach op,add and max maxu min minu or swap xor,amo$(op)_w amo$(op)_d)
+atomic: atomic-unit $(BUILD)/img/atomic_probe.bin $(BUILD)/img/atomic_jobs.bin \
+        $(addprefix $(BUILD)/img/ua_,$(addsuffix .bin,$(UA)))
+system atomic: cache-unit axi-unit old-model ooo-model $(P2_IMAGES)
+	python3 -B system/run.py --build $(BUILD) $(if $(filter atomic,$@),--atomic)
+
+atomic-unit: $(RTL) sim/atomic_tb.sv
+	@mkdir -p $(BUILD)/p3
+	iverilog -g2012 -s atomic_tb -o $(BUILD)/p3/atomic_tb sim/atomic_tb.sv $(RTL)
+	vvp $(BUILD)/p3/atomic_tb
+
+$(BUILD)/img/atomic_probe.bin: system/atomic_probe.S Makefile
+$(BUILD)/img/atomic_jobs.bin: system/atomic_jobs.c Makefile
+$(BUILD)/img/atomic_probe.bin $(BUILD)/img/atomic_jobs.bin:
+	@mkdir -p $(@D)
+	$(CROSS)gcc -march=rv64ima -mabi=lp64 -O2 -ffreestanding -nostdlib -static \
+	  -Wl,--build-id=none,-Ttext=0x30000000 -o $@.elf $<
+	$(CROSS)objcopy -O binary -j .text $@.elf $@
+	$(CROSS)objdump -d $@.elf > $@.dis
+
+# Use the unmodified rv64ua test bodies with a bare entry/exit header.
+# Their .data and .bss contain only zeros, as in the model at reset.
+$(BUILD)/img/ua_%.bin: $(ISA)/rv64ua/%.S $(ISA)/macros/scalar/test_macros.h system/riscv_test.h Makefile
+	@mkdir -p $(@D)
+	$(CROSS)gcc -march=rv64ima -mabi=lp64 -nostdlib -static -fno-pic -mno-relax \
+	  -Isystem -I$(ISA)/macros/scalar -Wl,--build-id=none,-Ttext=0x30000000,-Tdata=0x0f000000 -o $@.elf $<
+	$(CROSS)objcopy -O binary -j .data $@.elf $@.data
+	python3 -c 'import sys; sys.exit(any(open(sys.argv[1],"rb").read()))' $@.data
+	$(CROSS)objcopy -O binary -j .text $@.elf $@
 
 $(P2)/old_soc.v: $(SOC) Makefile
 	@mkdir -p $(@D)

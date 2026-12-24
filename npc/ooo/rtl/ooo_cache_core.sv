@@ -47,9 +47,9 @@ module ooo_cache_core #(
     function automatic in_flash(input [63:0] addr);
         in_flash = addr >= 64'h3000_0000 && addr < 64'h3100_0000;
     endfunction
-    wire psram = dmem_addr >= 64'h8000_0000 && dmem_addr < 64'h8040_0000;
-    wire sram  = dmem_addr >= 64'h0f00_0000 && dmem_addr < 64'h0f00_2000;
-    wire d_allowed = psram || sram || (in_flash(dmem_addr) && !dmem_write);
+    wire ram;
+    ooo_ram_map data_region (.addr(dmem_addr), .allowed(ram));
+    wire d_allowed = ram || (in_flash(dmem_addr) && !dmem_write);
 
     // I-cache responses are pulses. Hold a return while the ROB is full.
     // Drain an accepted wrong-path request even when the new PC is identical.

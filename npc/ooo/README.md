@@ -1,8 +1,8 @@
 # 单宽乱序 RV64 整数核
 
-[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [原核](../README.md)
+[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [OOO-P3 单核 A](../verif/records/process/ooo-p3/README.md) · [原核](../README.md)
 
-`ooo_core` 是独立、可综合的单 hart 原型。它可以从 `0x30000000` 执行整数程序，越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。双核、双发射、A、特权、Sv39 和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
+`ooo_core` 是独立、可综合的单 hart 原型。它从 `0x30000000` 执行整数程序，可越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。已支持在两段 RAM 中执行 RV64A 的 LR/SC 与 AMO。双核、双发射、特权、Sv39 和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
 
 ## 复现
 
@@ -13,12 +13,14 @@ make -C npc/ooo lint
 make -C npc/ooo DIV=legacy lint
 make -C npc/ooo compare
 make -C npc/ooo system
+make -C npc/ooo atomic
 make -C npc/ooo -j2 DIV=legacy ppa
 make -C npc/ooo -j2 DIV=compact ppa
 ```
 
 - `make -C npc/ooo` 默认选紧凑除法器，运行模块向量和两档整核回归。单独运行可选 `unit`、`test4`、`test8`。依赖 Python 3、Icarus、Verilator、C++17 与 `riscv64-linux-gnu-` 交叉工具链。
 - `compare` 先跑复用原除法器的 `legacy`，再跑 `compact`。每种配置用独立顺序模型核对退休和访存，另要求篡改写回数据时检查器明确报错。固定 ROB 深度下再比较两份逐例摘要和周期。检查日志见 `build/{legacy,compact}/test{4,8}.log` 和 `inject{4,8}.log`。
+- `atomic` 包含 `system` 的全部检查，增加单核 A 的端口测试、实际程序、异常和负控。需要本机 `am-kernels/tests/riscv-tests/isa` 的 rv64ua 源码和标量宏，见[单核 A](#atomic)。只跑端口测试用 `atomic-unit`。设 `BUILD=build/p3/check` 可隔离本轮输出。
 - `ppa4`、`ppa8` 或 `ppa` 分别在独立目录运行 Yosys、ABC 和工作区的 `yosys-sta`。命令打印当次报告目录，查看 `summary.json`、`stat.txt`、`ooo_core.rpt`、`ooo_core.cap` 和 `ooo_core.pwr`。需要本地 iEDA、Nangate45 典型库和约束脚本。流程退出 0 表示生成并核对了报告，时序余量、功耗假设须另读。
 
 ## 数据通路
@@ -50,6 +52,21 @@ make -C npc/ooo -j2 DIV=compact ppa
 | 异常 | `trap_valid` 与退休互斥，给出故障 PC 和 cause 一拍，随后停机至复位。支持目标错位 0、取指访问错 1、非法 2、EBREAK 3、读错位/访问错 4/5、写错位/访问错 6/7、ECALL 11。未实现 CSR 陷入入口。 |
 
 平坦回归使用独立指令映像、稀疏数据 RAM 和本地顺序模型。FENCE 由访存串行化满足，FENCE.I 触发非法指令。两种环境均无新核地址翻译、副核或中断支持。
+
+<a id="atomic"></a>
+## 单核 A
+
+[原子单元](rtl/ooo_atomic.sv)只在 ROB 队首获得执行权。访存期间指令和操作数留在原槽位。所有 aq/rl 组合在本单 hart、无其他 RAM 写入者的环境里都按序访问。无 AXI 原子事务。增加第二个写入者或开放设备访问前须重新确定互斥和排序。
+
+- [可写域](rtl/ooo_ram_map.sv)与缓存桥共用。A 指令直接使用 rs1 的完整 64 位地址，仅允许自然对齐的 PSRAM、SRAM。非法编码先报 2，错位报 4/6，越界或禁区报 5/7，斜线前为 LR，后为 SC 或 AMO。普通 Flash 读保持。平坦口注入的 AMO 读错也报 7。
+- LR 在读完成后记录地址和宽度。保留跨分支改向，复位、成功的普通写或 AMO、任一次正常结束的 SC 都会清除。SC 先检查地址权限，保留失配时返回 1 且没有数据事务，匹配时等写完成再返回 0。
+- AMO 读完锁存旧值，写完成后只退休一次。W 形式用低 32 位计算，读出的旧值符号扩展到 64 位，写掩码保留相邻字。rd=x0 仍执行访存。
+
+### 运行及判据
+
+`make atomic` 使用前述裸核模型。两档 AXI 延迟均运行[汇编自检](system/atomic_probe.S)、[C 工作队列](system/atomic_jobs.c)、18 个标准 AMO 和 `lrsc`。只替换标准测试的[入口与终止宏](system/riscv_test.h)，.text 位于 Flash，.data 和 .bss 位于初始全零 SRAM。构建拒绝 .data 非零的镜像。Zacas 未在本范围。
+
+新核 A 程序单独逐条[对照 NEMU](system/atomic_oracle.py)，普通程序保留三方核对。A 程序的轨迹在下述格式上增加小写 `l` 和 `s` 记录 CPU 侧读响应与写完成。LR 的顺序为 `L l R`，AMO 为 `L l S s R`，成功 SC 为 `S s R`，失败 SC 只有 `R`。程序须按预期写出实际 SRAM 签名，a0 为零且以 EBREAK 结束。另查操作覆盖、脏行回写、[异常与注错](system/atomic_cases.py)。运行目录为 `$(BUILD)/p3/run-*`。
 
 ## 缓存与裸核对拍
 

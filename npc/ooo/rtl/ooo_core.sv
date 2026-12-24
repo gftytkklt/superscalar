@@ -30,7 +30,7 @@ module ooo_core #(
     output wire [63:0] complete_pc
 );
     localparam T = $clog2(ROB_DEPTH);
-    localparam [6:0] LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
+    localparam [6:0] LOAD = 7'h03, STORE = 7'h23, ATOMIC = 7'h2f, BRANCH = 7'h63,
         JAL = 7'h6f, JALR = 7'h67, LUI = 7'h37, AUIPC = 7'h17,
         OP = 7'h33, OP_W = 7'h3b, OP_IMM = 7'h13, OP_IMM_W = 7'h1b;
 
@@ -79,9 +79,10 @@ module ooo_core #(
     wire [4:0] rs1 = imem_data[19:15], rs2 = imem_data[24:20];
     wire reg_op = op == OP || op == OP_W;
     wire immediate = op == OP_IMM || op == OP_IMM_W;
-    wire use1 = reg_op || immediate || op == LOAD || op == STORE || op == BRANCH || op == JALR;
-    wire use2 = reg_op || op == STORE || op == BRANCH;
-    wire writes_rd = reg_op || immediate || op == LOAD || op == LUI ||
+    wire memory = op == LOAD || op == STORE || op == ATOMIC;
+    wire use1 = reg_op || immediate || memory || op == BRANCH || op == JALR;
+    wire use2 = reg_op || op == STORE || op == ATOMIC || op == BRANCH;
+    wire writes_rd = reg_op || immediate || op == LOAD || op == ATOMIC || op == LUI ||
                      op == AUIPC || op == JAL || op == JALR;
     wire [4:0] dest = writes_rd ? imem_data[11:7] : 5'd0;
     wire muldiv = reg_op && imem_data[31:25] == 7'd1 &&
@@ -112,12 +113,12 @@ module ooo_core #(
     wire [4:0] a = inst[19:15], b = inst[24:20];
     wire [63:0] src1 = tagged1[slot] ? value[tag1[slot]] : (written[a] ? gpr[a] : 64'b0);
     wire [63:0] src2 = tagged2[slot] ? value[tag2[slot]] : (written[b] ? gpr[b] : 64'b0);
-    wire [63:0] alu_result, target;
+    wire [63:0] alu_result, target, alu_addr;
     wire redirect, ex_trap;
     wire [3:0] ex_cause;
     ooo_execute execute (
         .insn(inst), .pc(pc[slot]), .src1(src1), .src2(src2),
-        .result(alu_result), .target(target), .addr(dmem_addr),
+        .result(alu_result), .target(target), .addr(alu_addr),
         .redirect(redirect), .trap(ex_trap), .cause(ex_cause)
     );
 
@@ -129,11 +130,24 @@ module ooo_core #(
 
     // The oldest load/store owns selection until ready. No M operation can
     // still be returning once a request is visible. Data is right justified.
-    assign dmem_valid = issue && is_mem[slot] && !ex_trap;
-    // For a legal memory operation bit 5 distinguishes STORE from LOAD.
-    assign dmem_write = dmem_valid && inst[5];
+    wire atomic_op = inst[6:0] == ATOMIC;
+    wire atomic_request, atomic_write, atomic_done;
+    wire [63:0] atomic_data, atomic_result;
+    wire [3:0] atomic_cause;
+    // Redirects preserve LR reservations. A fault halts until reset.
+    ooo_atomic atomic_unit (
+        .clk(clk), .rst(rst), .active(issue && atomic_op),
+        .store_done(!atomic_op && dmem_write && dmem_ready && !dmem_error),
+        .insn(inst), .addr(src1), .rhs(src2), .rdata(dmem_rdata),
+        .ready(dmem_ready), .error(dmem_error),
+        .request(atomic_request), .write(atomic_write), .done(atomic_done),
+        .wdata(atomic_data), .result(atomic_result), .cause(atomic_cause)
+    );
+    assign dmem_addr = atomic_op ? src1 : alu_addr;
+    assign dmem_valid = atomic_op ? atomic_request : issue && is_mem[slot] && !ex_trap;
+    assign dmem_write = atomic_op ? atomic_write : dmem_valid && inst[5];
     assign dmem_size = inst[13:12];
-    assign dmem_wdata = src2;
+    assign dmem_wdata = atomic_op ? atomic_data : src2;
     wire mem_fault = dmem_valid && dmem_ready && dmem_error;
     reg [63:0] load_result;
     always @* begin
@@ -145,7 +159,11 @@ module ooo_core #(
         endcase
     end
 
-    wire fast_done = issue && !is_mdu[slot] && (!dmem_valid || dmem_ready);
+    wire fast_done = atomic_op ? atomic_done : issue && !is_mdu[slot] && (!dmem_valid || dmem_ready);
+    wire exec_fault = atomic_op ? |atomic_cause : ex_trap || mem_fault;
+    wire [3:0] exec_cause = atomic_op ? atomic_cause :
+                            mem_fault ? (dmem_write ? 4'd7 : 4'd5) : ex_cause;
+    wire [63:0] exec_result = atomic_op ? atomic_result : dmem_valid ? load_result : alu_result;
     wire [T-1:0] wb = mdu_done ? mdu_tag : slot;
     assign complete_valid = fast_done || (mdu_done && !rst && !flush);
     assign complete_pc = pc[wb];
@@ -155,6 +173,7 @@ module ooo_core #(
     initial assert (ROB_DEPTH >= 2 && (1 << T) == ROB_DEPTH);
     always @(posedge clk) if (!rst) begin
         assert (!written[0] && !mapped[0]);
+        if (trap_valid) assert (!commit_write && !dmem_valid);
         if (complete_valid) assert (live[wb] && !done[wb]);
         if (start) assert (!mdu_busy && !ex_trap);
         if (dmem_valid) assert (slot == head && !mdu_busy);
@@ -205,7 +224,7 @@ module ooo_core #(
                 insn[tail] <= imem_error ? 32'b0 : imem_data;
                 rd[tail] <= dest;
                 is_mdu[tail] <= muldiv;
-                is_mem[tail] <= op == LOAD || op == STORE;
+                is_mem[tail] <= memory;
                 is_control[tail] <= op == BRANCH || op == JAL || op == JALR;
                 tag1[tail] <= latest[rs1];
                 tag2[tail] <= latest[rs2];
@@ -221,9 +240,9 @@ module ooo_core #(
             if (start) mdu_tag <= slot;
             if (complete_valid) begin
                 done[wb] <= 1;
-                fault[wb] <= !mdu_done && (ex_trap || mem_fault);
-                cause[wb] <= mem_fault ? (dmem_write ? 4'd7 : 4'd5) : ex_cause;
-                value[wb] <= mdu_done ? mdu_result : (dmem_valid ? load_result : alu_result);
+                fault[wb] <= !mdu_done && exec_fault;
+                cause[wb] <= exec_cause;
+                value[wb] <= mdu_done ? mdu_result : exec_result;
                 if (fast_done && redirect && !ex_trap) begin
                     redirect_pending <= 1;
                     redirect_pc <= target;

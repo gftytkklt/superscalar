@@ -12,7 +12,7 @@ extern "C" void set_wb_pc_ptr(const svOpenArrayHandle) {}
 extern "C" void set_wb_inst_ptr(const svOpenArrayHandle) {}
 extern "C" void sim_end() {} // Observe the terminal WB event directly.
 
-static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace) {
+static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace, bool responses) {
     if ((d.load_req && d.store_req) || (d.retire && d.trap))
         throw std::runtime_error("conflicting events");
     trace << std::hex;
@@ -30,6 +30,10 @@ static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace) {
         trace << cycle << (d.store_req ? " S " : " L ") << "0 0 0 " << data
               << ' ' << d.addr << ' ' << mask << " 0\n";
     }
+    if (responses && d.load_done)
+        trace << cycle << " l 0 0 0 " << d.load_data << " 0 0 0\n";
+    if (responses && d.store_done)
+        trace << cycle << " s 0 0 0 0 0 0 0\n";
     if (d.retire)
         trace << cycle << " R " << d.pc << ' ' << d.insn << ' ' << unsigned(d.rd)
               << ' ' << (d.rd ? d.result : 0) << " 0 0 0\n";
@@ -46,6 +50,8 @@ static void run(char **argv) {
     bus.exceptions(std::ios::badbit | std::ios::failbit);
     AxiRam ram(rom, std::stoul(argv[4]), argv[5], bus);
     const std::string name = argv[6];
+    const bool ua = name.rfind("ua_", 0) == 0;
+    const bool atomic = ua || name == "atomic_probe" || name == "atomic_jobs";
     Vp2_top d;
     for (uint64_t cycle = 0; cycle < 100000; ++cycle) {
         d.clock = 0;
@@ -54,7 +60,7 @@ static void run(char **argv) {
         d.eval();
         if (!d.reset) {
             ram.sample(d, cycle);
-            observe(d, cycle, trace);
+            observe(d, cycle, trace, atomic);
             if (d.trap) {
                 const auto cause = d.cause;
                 if (ram.write_pending() || d.io_master_awvalid || d.io_master_wvalid)
@@ -72,6 +78,12 @@ static void run(char **argv) {
                     }
                     if (ram.byte(0x0f001fff) != 0x88)
                         throw std::runtime_error("last SRAM byte");
+                } else if (atomic) {
+                    const uint64_t expected = name == "atomic_jobs" ? 11440 : 0x600d;
+                    const uint32_t signature = ua ? 0x0f001ff8 : 0x0f000100;
+                    for (unsigned i = 0; i < 8; ++i)
+                        if (ram.byte(signature + i) != uint8_t(expected >> (8 * i)))
+                            throw std::runtime_error("atomic SRAM signature");
                 } else if (name != "exception" && !ram.signature_ok(name)) {
                     throw std::runtime_error("missing or incorrect signature");
                 }
