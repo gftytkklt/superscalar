@@ -1,5 +1,7 @@
 # records/process —— 日志型归档（阶段实施/调试过程/任务提示词）
 
+> **2026-12-24 新核 OOO-P1** · [架构与整体计划](../../docs/ooo/README.md) · [首阶段实测](ooo-p1/README.md) · [输入与报告摘录](ooo-p1/evidence/README.md)。独立单宽乱序整数原型，原核 Linux M2-P1 仍在设计讨论。
+
 > **2026-12-12 现有系统修复** · [本次补改、原因及复测](system_followup_20261212/README.md) · [原回归发现的反例](system_regression_20261212/README.md) · [首批修改与实验](system_repairs_20261212/README.md)。本批修复已确认并提交。Linux M2-P1 保持设计讨论停点。
 
 <a id="system-repair-commit-20261212"></a>

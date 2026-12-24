@@ -1,0 +1,231 @@
+// Single-hart integer prototype. All interface events are sampled on posedge.
+// A slot is both a reservation station and a speculative destination register.
+module ooo_core #(
+    parameter integer ROB_DEPTH = 8,  // power of two, evaluated at 4 and 8
+    parameter [63:0] RESET_PC = 64'h3000_0000
+) (
+    input  wire        clk, rst,
+    output wire [63:0] imem_addr,
+    output wire        imem_ready,
+    input  wire        imem_valid,
+    input  wire [31:0] imem_data,
+
+    output wire        dmem_valid, dmem_write,
+    output wire [1:0]  dmem_size,
+    output wire [63:0] dmem_addr, dmem_wdata,
+    input  wire        dmem_ready, dmem_error,
+    input  wire [63:0] dmem_rdata,
+
+    output wire        retire_valid,
+    output wire [63:0] retire_pc, retire_data,
+    output wire [31:0] retire_insn,
+    output wire [4:0]  retire_rd,
+    output wire        trap_valid,
+    output wire [3:0]  trap_cause,
+    output wire [63:0] trap_pc,
+`ifdef VERILATOR
+    output wire        kill_mdu,
+`endif
+    output wire        complete_valid,
+    output wire [63:0] complete_pc
+);
+    localparam T = $clog2(ROB_DEPTH);
+    localparam [6:0] LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
+        JAL = 7'h6f, JALR = 7'h67, LUI = 7'h37, AUIPC = 7'h17,
+        OP = 7'h33, OP_W = 7'h3b, OP_IMM = 7'h13, OP_IMM_W = 7'h1b;
+
+    reg [63:0] fetch_pc;
+    reg halted;
+    reg [T-1:0] head, tail;
+    reg [ROB_DEPTH-1:0] live, done, fault;
+    reg [63:0] pc [0:ROB_DEPTH-1];
+    reg [31:0] insn [0:ROB_DEPTH-1];
+    reg [63:0] value [0:ROB_DEPTH-1];
+    reg [3:0] cause [0:ROB_DEPTH-1];
+    reg [4:0] rd [0:ROB_DEPTH-1];
+    reg [ROB_DEPTH-1:0] is_mdu, is_mem, is_control;
+    reg [T-1:0] tag1 [0:ROB_DEPTH-1], tag2 [0:ROB_DEPTH-1];
+    reg [ROB_DEPTH-1:0] tagged1, tagged2;
+
+    reg [63:0] gpr [0:31];
+    reg [31:0] written, mapped;
+    reg [T-1:0] latest [0:31];
+
+    // Only a control transfer at the head can redirect. Its target is held
+    // through retirement, so there is no per-slot target RAM or branch map.
+    reg redirect_pending;
+    reg [63:0] redirect_pc;
+    wire head_done = !rst && live[head] && done[head];
+    assign retire_valid = head_done && !fault[head];
+    assign retire_pc = pc[head];
+    assign retire_insn = insn[head];
+    assign retire_data = value[head];
+    assign retire_rd = rd[head];
+    assign trap_valid = head_done && fault[head];
+    assign trap_pc = pc[head];
+    assign trap_cause = cause[head];
+    wire flush = trap_valid || (retire_valid && redirect_pending);
+    wire commit_write = retire_valid && retire_rd != 0;
+
+    // Dispatch. A just-retired producer will be in the architectural file
+    // before this instruction can issue, including on a simultaneous WAW.
+    assign imem_addr = fetch_pc;
+    assign imem_ready = !rst && !halted && !flush && !live[tail];
+    wire dispatch = imem_valid && imem_ready;
+    wire [6:0] op = imem_data[6:0];
+    wire [4:0] rs1 = imem_data[19:15], rs2 = imem_data[24:20];
+    wire reg_op = op == OP || op == OP_W;
+    wire immediate = op == OP_IMM || op == OP_IMM_W;
+    wire use1 = reg_op || immediate || op == LOAD || op == STORE || op == BRANCH || op == JALR;
+    wire use2 = reg_op || op == STORE || op == BRANCH;
+    wire writes_rd = reg_op || immediate || op == LOAD || op == LUI ||
+                     op == AUIPC || op == JAL || op == JALR;
+    wire [4:0] dest = writes_rd ? imem_data[11:7] : 5'd0;
+    wire muldiv = reg_op && imem_data[31:25] == 7'd1 &&
+                  (op == OP || imem_data[14:12] == 0 || imem_data[14]);
+
+    // Oldest ready first. The two fixed-priority scans split at the head.
+    // A returning M operation owns the single completion port for this cycle.
+    wire mdu_busy, mdu_done;
+    wire [63:0] mdu_result;
+    reg [T-1:0] mdu_tag;
+    wire [ROB_DEPTH-1:0] eligible;
+    for (genvar i = 0; i < ROB_DEPTH; i = i + 1) begin : select_ready
+        assign eligible[i] = live[i] && !done[i] &&
+            (!tagged1[i] || done[tag1[i]]) && (!tagged2[i] || done[tag2[i]]) &&
+            (!(is_control[i] || is_mem[i]) || head == i) &&
+            (!(is_mdu[i] || is_mem[i]) || !mdu_busy);
+    end
+    wire [ROB_DEPTH-1:0] upper = eligible & ({ROB_DEPTH{1'b1}} << head);
+    wire [ROB_DEPTH-1:0] candidates = |upper ? upper : eligible;
+    reg [T-1:0] slot;
+    always @* begin
+        slot = 0;
+        for (integer k = ROB_DEPTH-1; k >= 0; k = k-1)
+            if (candidates[k]) slot = k[T-1:0];
+    end
+    wire issue = !rst && !flush && !mdu_done && |candidates;
+    wire [31:0] inst = insn[slot];
+    wire [4:0] a = inst[19:15], b = inst[24:20];
+    wire [63:0] src1 = tagged1[slot] ? value[tag1[slot]] : (written[a] ? gpr[a] : 64'b0);
+    wire [63:0] src2 = tagged2[slot] ? value[tag2[slot]] : (written[b] ? gpr[b] : 64'b0);
+    wire [63:0] alu_result, target;
+    wire redirect, ex_trap;
+    wire [3:0] ex_cause;
+    ooo_execute execute (
+        .insn(inst), .pc(pc[slot]), .src1(src1), .src2(src2),
+        .result(alu_result), .target(target), .addr(dmem_addr),
+        .redirect(redirect), .trap(ex_trap), .cause(ex_cause)
+    );
+
+    wire start = issue && is_mdu[slot];
+    ooo_mdu mdu (
+        .clk(clk), .rst(rst || flush), .start(start), .insn(inst),
+        .src1(src1), .src2(src2), .busy(mdu_busy), .done(mdu_done), .result(mdu_result)
+    );
+
+    // The oldest load/store owns selection until ready. No M operation can
+    // still be returning once a request is visible. Data is right justified.
+    assign dmem_valid = issue && is_mem[slot] && !ex_trap;
+    // For a legal memory operation bit 5 distinguishes STORE from LOAD.
+    assign dmem_write = dmem_valid && inst[5];
+    assign dmem_size = inst[13:12];
+    assign dmem_wdata = src2;
+    wire mem_fault = dmem_valid && dmem_ready && dmem_error;
+    reg [63:0] load_result;
+    always @* begin
+        case (dmem_size)
+            0: load_result = {{56{!inst[14] && dmem_rdata[7]}}, dmem_rdata[7:0]};
+            1: load_result = {{48{!inst[14] && dmem_rdata[15]}}, dmem_rdata[15:0]};
+            2: load_result = {{32{!inst[14] && dmem_rdata[31]}}, dmem_rdata[31:0]};
+            default: load_result = dmem_rdata;
+        endcase
+    end
+
+    wire fast_done = issue && !is_mdu[slot] && (!dmem_valid || dmem_ready);
+    wire [T-1:0] wb = mdu_done ? mdu_tag : slot;
+    assign complete_valid = fast_done || (mdu_done && !rst && !flush);
+    assign complete_pc = pc[wb];
+
+`ifdef VERILATOR
+    assign kill_mdu = flush && mdu_busy && !mdu_done;
+    initial assert (ROB_DEPTH >= 2 && (1 << T) == ROB_DEPTH);
+    always @(posedge clk) if (!rst) begin
+        assert (!written[0] && !mapped[0]);
+        if (complete_valid) assert (live[wb] && !done[wb]);
+        if (start) assert (!mdu_busy && !ex_trap);
+        if (dmem_valid) assert (slot == head && !mdu_busy);
+        if (mdu_busy) assert (live[mdu_tag] && is_mdu[mdu_tag] && !done[mdu_tag]);
+        if (redirect_pending) assert (retire_valid && is_control[head]);
+        for (integer j = 0; j < ROB_DEPTH; j = j+1) begin
+            if (live[j] && tagged1[j]) assert (live[tag1[j]] && rd[tag1[j]] == insn[j][19:15]);
+            if (live[j] && tagged2[j]) assert (live[tag2[j]] && rd[tag2[j]] == insn[j][24:20]);
+        end
+    end
+`endif
+
+    always @(posedge clk) begin
+        if (rst || flush) begin
+            live <= 0;
+            done <= 0;
+            mapped <= 0;
+            head <= 0;
+            tail <= 0;
+            redirect_pending <= 0;
+            halted <= !rst && trap_valid;
+            fetch_pc <= rst ? RESET_PC : redirect_pc;
+        end else begin
+            if (retire_valid) begin
+                live[head] <= 0;
+                head <= head + 1'b1;
+                if (commit_write && latest[retire_rd] == head)
+                    mapped[retire_rd] <= 0;
+                // Older producers retire before their slots are recycled.
+                // No younger writer can commit ahead of a consumer.
+                for (integer j = 0; j < ROB_DEPTH; j = j+1) begin
+                    if (tag1[j] == head) tagged1[j] <= 0;
+                    if (tag2[j] == head) tagged2[j] <= 0;
+                end
+            end
+
+            if (dispatch) begin
+                fetch_pc <= fetch_pc + 4;
+                live[tail] <= 1;
+                done[tail] <= 0;
+                pc[tail] <= fetch_pc;
+                insn[tail] <= imem_data;
+                rd[tail] <= dest;
+                is_mdu[tail] <= muldiv;
+                is_mem[tail] <= op == LOAD || op == STORE;
+                is_control[tail] <= op == BRANCH || op == JAL || op == JALR;
+                tag1[tail] <= latest[rs1];
+                tag2[tail] <= latest[rs2];
+                tagged1[tail] <= use1 && mapped[rs1] && !(retire_valid && latest[rs1] == head);
+                tagged2[tail] <= use2 && mapped[rs2] && !(retire_valid && latest[rs2] == head);
+                if (dest != 0) begin
+                    mapped[dest] <= 1;
+                    latest[dest] <= tail;
+                end
+                tail <= tail + 1'b1;
+            end
+
+            if (start) mdu_tag <= slot;
+            if (complete_valid) begin
+                done[wb] <= 1;
+                fault[wb] <= !mdu_done && (ex_trap || mem_fault);
+                cause[wb] <= mem_fault ? (dmem_write ? 4'd7 : 4'd5) : ex_cause;
+                value[wb] <= mdu_done ? mdu_result : (dmem_valid ? load_result : alu_result);
+                if (fast_done && redirect && !ex_trap) begin
+                    redirect_pending <= 1;
+                    redirect_pc <= target;
+                end
+            end
+        end
+        // A taken JAL/JALR still commits its own link during recovery.
+        if (rst) written <= 0;
+        else if (commit_write) begin
+            written[retire_rd] <= 1;
+            gpr[retire_rd] <= retire_data;
+        end
+    end
+endmodule

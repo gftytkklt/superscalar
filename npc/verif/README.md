@@ -134,6 +134,7 @@
 | 位置 | 内容 |
 |---|---|
 | [Agent 操作目录](../../agent/README.md) · [工作流](docs/WORKFLOW_POLICY.md) | 接管、执行、协作与留档 |
+| [新核整体计划](docs/ooo/README.md) · [独立验证入口](../ooo/README.md) · [实测记录](records/process/ooo-p1/README.md) | 单宽乱序 RV64 原型、退休与访存核对、除法器及 ROB 容量对照 |
 | [原阶段记录](records/process/project-history/README.md) · [缺陷复盘](records/knowledge/npc-defects/README.md) · [验证策略](docs/verification-strategy/README.md) | 三级 README 的专题正文 |
 | [全项目审阅](records/process/system_review_20261212/README.md) · [开发路线](records/process/system_review_20261212/roadmap/README.md) | 2026-12-12 静态复核、当前勘误、功能与验证阶段建议 |
 | [`docs/`](./docs/) | **活跃文档**：`PROJECT_OVERVIEW.md`（总览/现状与目标/文档索引——先看这个）、`DEBUG_WORKFLOW.md`（开关/启动链/硬件经验/阶段记录）、`RUN_GUIDE.md`（各测试程序编译运行速查）、`VERIF_TESTS.md`（验证体系：微测试/断言/形式化/SDRAM TB）、`WORKFLOW_POLICY.md`（推进工作流政策 + **文档资产整理 SOP**）、`LINUX_PLAN.md`（**顶层计划：双端启动 Linux + 体系结构优化，M0~M8**）、`LINUX_M1_PLAN.md`（M1已结档，保留原位）、[`LINUX_M2_PLAN.md`](docs/LINUX_M2_PLAN.md)（M2六Phase计划，2026-10-21 v0.2已确认、P1设计Active；人工RTL/验证、AI设计审查）、`RISCV_TESTS_PLAN.md`（套件引入计划与 R-1~R-5 状态）、`ARCH_OPT_BACKLOG.md` + `arch_opt/`（优化台账与子文档）；**历史阶段计划（已全部结档）**：`B3_PLAN.md`/`STAGE_B3_CACHE_PERF.md`/`B4_PLAN.md`/`B4_Q7_PLAN.md`/`OPT08_PLAN.md`（❌ 否决留档） |

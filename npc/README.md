@@ -2,6 +2,8 @@
 
 [工程入口](../README.md) · [验证环境](verif/README.md) · [仿真操作](../agent/skills/simulation/README.md) · [阶段与审阅记录](verif/records/process/project-history/README.md)
 
+另有[独立乱序整数核](ooo/README.md)，见[目标架构](verif/docs/ooo/README.md)与[首阶段实测](verif/records/process/ooo-p1/README.md)。以下 SoC 说明对应原五级核。
+
 `npc` 是“一生一芯”工程中的**单核、单发射、顺序执行 RV64 五级流水处理器**。
 [核 RTL](vsrc/ysyx_22040750.v) 共 33 个模块，核通过自定义握手接口连接 I/D Cache（各 4 KiB、32 B 行、2 路），
 以 AXI4 主接口接入 Chisel 生成的 `ysyxSoCFull`，访问 Flash、PSRAM、SRAM、SDRAM 和外设。
@@ -20,6 +22,7 @@
 
 ```
 npc/
+├── ooo/                     # 独立单宽乱序核、检查器和 PPA，比对入口 make -C npc/ooo compare
 ├── vsrc/                    # RTL 源码
 │   └── ysyx_22040750.v      # 处理器核：全部 33 个 module（五级流水 + 参数化 I/D Cache + AXI）
 ├── verif/                   # 验证环境与文档（结构与功能见 verif/README.md）

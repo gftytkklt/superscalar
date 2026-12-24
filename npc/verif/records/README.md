@@ -1,5 +1,7 @@
 # npc/verif/records —— 归档区（历史调试过程与经验记录）
 
+> **2026-12-24 新核 OOO-P1** · [乱序执行、精确退休与 PPA](process/ooo-p1/README.md) · [复现与证据摘录](process/ooo-p1/evidence/README.md)。
+
 > **2026-12-12 现有系统修复** · [本次补改、原因及复测](process/system_followup_20261212/README.md) · [原回归发现的反例](process/system_regression_20261212/README.md) · [首批修改与实验](process/system_repairs_20261212/README.md)。本批修复已确认并提交，见[提交回执](process/README.md#system-repair-commit-20261212)。Linux M2-P1 保持设计讨论停点。
 
 > **归档说明（2026-09-04 重组；2026-09-21 结构化重构）**：本目录为纯归档区，按文档性质分两类存放：
