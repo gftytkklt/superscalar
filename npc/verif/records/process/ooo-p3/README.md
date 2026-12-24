@@ -2,6 +2,10 @@
 
 [整体计划及人工节点](../../../docs/ooo/README.md#ooo-p3) · [P2 证据](../ooo-p2/evidence/README.md) · [验证建议](../system_review_20261212/validation/README.md#events)
 
+## 2026-12-24 Sv39 地址翻译
+
+[第三单元的程序、异常与翻译同步](sv39/README.md) · [命令、轨迹与指纹](sv39/evidence/README.md)。特权与陷入经用户确认，已提交至 `ooo@a772c82`。
+
 ## 2026-12-24 特权与陷入
 
 [第二单元的程序与中断验证](priv/README.md) · [命令、轨迹与指纹](priv/evidence/README.md)。单核 A 经用户确认，已提交至 `ooo@73e8a1e`。

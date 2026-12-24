@@ -26,7 +26,7 @@ PATHS = {
 }
 
 
-def events(path, exit_pc=None):
+def events(path, exit_pc=None, *, ptw=False):
     pending = []
     last = -1
     ended = False
@@ -40,11 +40,11 @@ def events(path, exit_pc=None):
             cycle, pc, insn, rd, data, addr, mask, cause, *priv = (int(s, 16) for s in fields)
             require(last < cycle, f"{loc} cycle order")
             last = cycle
-            if kind in ("L", "l", "S", "s"):
+            if kind in ("L", "l", "S", "s") or (ptw and kind in ("P", "p", "W", "w")):
                 require(not (priv or pc or insn or rd or cause), f"{loc} memory metadata")
-                if kind in ("l", "s"):
+                if kind in ("l", "s", "p", "w"):
                     require(not (addr or mask), f"{loc} response metadata")
-                if kind in ("L", "s"):
+                if kind in ("L", "s", "P", "w"):
                     require(not data, f"{loc} unexpected data")
                 pending.append((kind, addr, mask, data))
                 continue

@@ -27,13 +27,14 @@ static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace, bool 
                 if (mask & (1u << i))
                     data |= (d.store_data >> (lane * 8)) & (0xffULL << (i * 8));
         }
-        trace << cycle << (d.store_req ? " S " : " L ") << "0 0 0 " << data
+        trace << cycle << (d.store_req ? (d.ptw ? " W " : " S ") : (d.ptw ? " P " : " L "))
+              << "0 0 0 " << data
               << ' ' << d.addr << ' ' << mask << " 0\n";
     }
     if (responses && d.load_done)
-        trace << cycle << " l 0 0 0 " << d.load_data << " 0 0 0\n";
+        trace << cycle << (d.ptw ? " p " : " l ") << "0 0 0 " << d.load_data << " 0 0 0\n";
     if (responses && d.store_done)
-        trace << cycle << " s 0 0 0 0 0 0 0\n";
+        trace << cycle << (d.ptw ? " w " : " s ") << "0 0 0 0 0 0 0\n";
     if (d.retire) {
         trace << cycle << " R " << d.pc << ' ' << d.insn << ' ' << unsigned(d.rd)
               << ' ' << (d.rd ? d.result : 0) << " 0 0 0";
@@ -60,7 +61,8 @@ static void run(char **argv, bool clint) {
     const std::string name = argv[6];
     const bool ua = name.rfind("ua_", 0) == 0;
     const bool atomic = ua || name == "atomic_probe" || name == "atomic_jobs";
-    const bool priv = name.rfind("m1_", 0) == 0 || name == "priv_faults";
+    const bool sv39 = name.rfind("sv39", 0) == 0;
+    const bool priv = name.rfind("m1_", 0) == 0 || name == "priv_faults" || sv39;
     Vp2_top d;
     d.test_clint = clint;
     for (uint64_t cycle = 0; cycle < 100000; ++cycle) {
@@ -90,7 +92,7 @@ static void run(char **argv, bool clint) {
                     }
                     if (ram.byte(0x0f001fff) != 0x88)
                         throw std::runtime_error("last SRAM byte");
-                } else if (atomic) {
+                } else if (atomic || sv39) {
                     const uint64_t expected = name == "atomic_jobs" ? 11440 : 0x600d;
                     const uint32_t signature = ua ? 0x0f001ff8 : 0x0f000100;
                     for (unsigned i = 0; i < 8; ++i)

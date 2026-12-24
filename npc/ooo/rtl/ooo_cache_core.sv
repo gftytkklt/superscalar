@@ -45,12 +45,10 @@ module ooo_cache_core #(
     // Check the entire address before narrowing to the cache pins. All
     // regions end on eight-byte boundaries and the core rejects misalignment,
     // so a legal first byte implies that the entire access fits.
-    function automatic in_flash(input [63:0] addr);
-        in_flash = addr >= 64'h3000_0000 && addr < 64'h3100_0000;
-    endfunction
-    wire ram;
-    ooo_ram_map data_region (.addr(dmem_addr), .allowed(ram));
-    wire d_allowed = ram || (in_flash(dmem_addr) && !dmem_write);
+    wire ram, data_flash, code_flash;
+    ooo_ram_map data_region (.addr(dmem_addr), .allowed(ram), .flash(data_flash));
+    ooo_ram_map code_region (.addr(imem_addr), .allowed(), .flash(code_flash));
+    wire d_allowed = ram || (data_flash && !dmem_write);
 
     // I-cache responses are pulses. Hold a return while the ROB is full.
     // Drain an accepted wrong-path request even when the new PC is identical.
@@ -59,8 +57,8 @@ module ooo_cache_core #(
     reg [31:0] held_inst;
     wire fetch_idle = !I_rst && !imem_flush && fetch_state == IDLE;
     assign O_pc = imem_addr[31:0];
-    assign O_pc_valid = fetch_idle && in_flash(imem_addr);
-    assign imem_error = fetch_idle && !in_flash(imem_addr);
+    assign O_pc_valid = fetch_idle && code_flash;
+    assign imem_error = fetch_idle && !code_flash;
     assign imem_valid = imem_error || (fetch_state == WAIT_INST && I_inst_valid) ||
                         fetch_state == HOLD;
     assign imem_data = fetch_state == HOLD ? held_inst : I_inst;
@@ -83,8 +81,8 @@ module ooo_cache_core #(
         endcase
     end
 
-    // A D request belongs to the irrevocable ROB head. Its address, data
-    // and direction stay stable until the matching CPU response, including
+    // The ROB head or a translation walk owns the D port until completion.
+    // Address, data and direction stay stable through the response, including
     // WR_HIT where no external AXI B is required. Never reissue on that edge.
     reg d_pending;
     wire d_accept = dmem_valid && d_allowed && !d_pending && I_mem_ready;

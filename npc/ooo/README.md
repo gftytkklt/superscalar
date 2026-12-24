@@ -1,8 +1,8 @@
 # 单宽乱序 RV64 整数核
 
-[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [OOO-P3 单核 A](../verif/records/process/ooo-p3/README.md) · [特权与陷入](../verif/records/process/ooo-p3/priv/README.md) · [原核](../README.md)
+[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [OOO-P3 单核 A](../verif/records/process/ooo-p3/README.md) · [特权与陷入](../verif/records/process/ooo-p3/priv/README.md) · [Sv39](../verif/records/process/ooo-p3/sv39/README.md) · [原核](../README.md)
 
-`ooo_core` 是独立、可综合的单 hart 原型。它从 `0x30000000` 执行整数程序，可越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。可在两段 RAM 中执行 RV64A 的 LR/SC 与 AMO，并在 M/S/U 间切换、处理异常和响应中断。双核、双发射、Sv39 和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
+`ooo_core` 是独立、可综合的单 hart 原型。它从 `0x30000000` 执行整数程序，可越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。可在两段 RAM 中执行 RV64A 的 LR/SC 与 AMO，并在 M/S/U 间切换、处理异常和响应中断。支持 Bare 和 Sv39 地址翻译。双核、双发射和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
 
 ## 复现
 
@@ -15,6 +15,7 @@ make -C npc/ooo compare
 make -C npc/ooo system
 make -C npc/ooo atomic
 make -C npc/ooo priv
+make -C npc/ooo sv39
 make -C npc/ooo -j2 DIV=legacy ppa
 make -C npc/ooo -j2 DIV=compact ppa
 ```
@@ -23,6 +24,7 @@ make -C npc/ooo -j2 DIV=compact ppa
 - `compare` 先跑复用原除法器的 `legacy`，再跑 `compact`。每种配置用独立顺序模型核对退休和访存，另要求篡改写回数据时检查器明确报错。固定 ROB 深度下再比较两份逐例摘要和周期。检查日志见 `build/{legacy,compact}/test{4,8}.log` 和 `inject{4,8}.log`。
 - `atomic` 包含 `system` 的全部检查，增加单核 A 的端口测试、实际程序、异常和负控。需要本机 `am-kernels/tests/riscv-tests/isa` 的 rv64ua 源码和标量宏，见[单核 A](#atomic)。只跑端口测试用 `atomic-unit`。设 `BUILD=build/p3/check` 可隔离本轮输出。
 - `priv` 包含 `atomic` 的全部检查，再运行[特权程序与中断检查](#priv)。使用本机 NEMU 的三份汇编测试，输出在 `$(BUILD)/priv/run-*`。仅运行平坦接口中断测试用 `priv-unit`。
+- `sv39` 包含 `priv` 的全部检查，再运行[地址翻译检查](#sv39)。`sv39-unit` 单独运行遍历器及中断反压测试。程序、轨迹与输入指纹在 `$(BUILD)/sv39/run-*` 及 `$(BUILD)/img/`。
 - `ppa4`、`ppa8` 或 `ppa` 分别在独立目录运行 Yosys、ABC 和工作区的 `yosys-sta`。命令打印当次报告目录，查看 `summary.json`、`stat.txt`、`ooo_core.rpt`、`ooo_core.cap` 和 `ooo_core.pwr`。需要本地 iEDA、Nangate45 典型库和约束脚本。流程退出 0 表示生成并核对了报告，时序余量、功耗假设须另读。
 
 ## 数据通路
@@ -47,31 +49,41 @@ make -C npc/ooo -j2 DIV=compact ppa
 
 | 接口 | 有效条件与含义 |
 |---|---|
-| 取指 | `imem_addr` 给出当前 PC，`imem_valid && imem_ready` 接受对应的 32 位 `imem_data`。允许停供。`imem_error` 在握手时令该槽携带取指故障。`imem_flush` 表示改向、故障暂停或停机，外部丢弃旧响应。 |
-| 数据 | `dmem_valid && dmem_ready` 同拍完成一笔。等待时保持请求。64 位字节地址，`1 << dmem_size` 为字节数，读写数据均在低位，小端。写只在 `dmem_write && !dmem_error` 的有效握手时生效。无拆分响应。 |
+| 取指 | `imem_addr` 在允许取指时给出物理地址，`imem_valid && imem_ready` 接受对应的 32 位 `imem_data`。允许停供。`imem_error` 在握手时令该槽携带取指故障。`imem_flush` 表示改向、等待翻译、故障暂停或停机，外部丢弃旧响应。 |
+| 数据 | `dmem_valid && dmem_ready` 同拍完成一笔。等待时保持请求。显式访存及页表读写共用 64 位物理字节地址，`1 << dmem_size` 为字节数，读写数据均在低位，小端。写只在 `dmem_write && !dmem_error` 的有效握手时生效。无拆分响应。 |
 | 完成 | `complete_valid` 与 `complete_pc` 用于观察乱序，包含错路或故障指令。仅 Verilator 暴露 `kill_mdu` 检查冲刷覆盖。 |
-| 退休 | `retire_valid` 交付 PC、指令、rd 和数据，rd 为 0 时忽略写值。每笔成功写存储先在不可撤销的队首握手，随后退休。 |
+| 退休 | `retire_valid` 交付 PC、指令、rd 和数据，rd 为 0 时忽略写值。每笔显式写存储先在不可撤销的队首握手，随后退休。 |
 | 陷入 | `trap_valid` 与退休互斥。`trap_pc` 为故障 PC 或中断恢复 PC。`trap_irq` 给出 cause 的最高位，`trap_cause` 给出低四位。`trap_tval` 是附加值，`trap_target` 是处理入口，`trap_to_s` 标识 S 态处理，`priv_mode` 是陷入前的模式。 |
 | 中断 | `mtip` 接缓存桥的 `I_mtip` 电平。软件在 M 态可置 SSIP/STIP，S 态可通过 sip 写已委托的 SSIP。 |
 
-平坦回归使用独立指令映像、稀疏数据 RAM 和本地顺序模型。FENCE 由访存串行化满足，FENCE.I 触发非法指令。P1 compare 和早期平坦接口测试显式使用 `PRIVILEGED=0`，保留首次异常后停机的契约。缓存系统和中断测试默认启用特权。两种环境均无新核地址翻译或副核。
+平坦回归使用独立指令映像、稀疏数据 RAM 和本地顺序模型。FENCE 由访存串行化满足，FENCE.I 触发非法指令。P1 compare 和早期平坦接口测试显式使用 `PRIVILEGED=0`，保留首次异常后停机的契约。缓存系统和中断测试默认启用特权。只验证单 hart。
 
 <a id="priv"></a>
 ## 特权与陷入
 
 [特权模块](rtl/ooo_priv.sv)默认从 M 态启动。SYSTEM 在 ROB 队首执行，CSR 读值走普通写回口，写入和 xRET 只在退休时生效。异常、中断与成功的 MRET/SRET 清除 LR 保留和所有在途年轻指令。委托遵循 medeleg/mideleg，M 态不会向下委托。直接模式取向量基址，向量模式仅在中断时加上四倍原因号。
 
-- 支持目标错位 0、取指访问错 1、非法 2、断点 3、读错位和访问错 4/5、写错位和访问错 6/7，以及 U/S/M ECALL 8/9/11。地址错误保留完整 64 位值。非法指令记录 32 位编码，断点记录 PC。ECALL 和中断的 tval 为零。
-- 按使能、委托和当前模式筛选中断，按 MTIP、SSIP、STIP 的顺序响应。在 ROB 为空或上一条已退休时才接收，已发出的访存和 AMO 先完成。切换特权后重新判断使能。satp 固定为 Bare，合法 WFI 与 SFENCE.VMA 串行完成。cycle、time 使用核周期计数，instret 计正常退休。未接平台时间源、PMP 或外部中断控制器。
+- 支持目标错位 0、取指访问错 1、非法 2、断点 3、读错位和访问错 4/5、写错位和访问错 6/7，U/S/M ECALL 8/9/11 和取指、读、写页故障 12/13/15。地址错误保留完整 64 位值。非法指令记录 32 位编码，断点记录 PC。ECALL 和中断的 tval 为零。
+- 按使能、委托和当前模式筛选中断，按 MTIP、SSIP、STIP 的顺序响应。在 ROB 为空或上一条已退休时才接收，已发出的访存和 AMO 先完成。切换特权后重新判断使能。复位时 satp 为 Bare。合法 WFI 与 SFENCE.VMA 串行完成。cycle、time 使用核周期计数，instret 计正常退休。未接平台时间源、PMP 或外部中断控制器。
 - 特权轨迹在下述 R/T 格式末尾增加 `mode to_s target`，T 的 data 记录 tval，中断的 insn 为零。[对拍器](system/priv_oracle.py)逐条比较 PC 和 GPR，另用指令和 CSR 状态推导陷入、返回与委托。三份无设备 REF 程序在验证外壳使用 `--no-clint` 拉低 MTIP。原 CLINT 的 mtimecmp 复位为零，默认输出高电平。[定向程序](system/priv_faults.S)保留该输入，处理程序内的断点继续执行，仅以指定出口的 EBREAK 结束。[平坦测试](sim/priv_irq_tb.sv)独立注入可控制的中断。
+
+<a id="sv39"></a>
+## Sv39 地址翻译
+
+[特权模块](rtl/ooo_priv.sv)接受 satp 的 MODE 0 和 8，其他 MODE 写入保持原值。M 取指直通，MPRV 置位时 M 数据访问使用 MPP。U/S 根据 satp 选择翻译，SUM 只影响 S 对 U 页的数据访问，MXR 允许读可执行页。satp 写指令与合法 SFENCE.VMA 退休时撤销年轻指令，从 PC+4 重新取指。所有 ASID 和地址范围均采用相同同步方式。
+
+- [遍历器](rtl/ooo_sv39.sv)从 44 位根 PPN 逐级读 8 字节 PTE，检查虚址符号扩展、保留位、非叶 U/A/D、权限和超页对齐。支持 4 KiB、2 MiB、1 GiB。页表与目标均按下方物理表检查，地址截短前拒绝高位别名。取指只允许落入 Flash，隐式写入只允许落入 RAM。访问错误报告原访问类型的 1/5/7，页故障报告 12/13/15，tval 均为原虚址。
+- 在同一物理 D 口先读 PTE，需要时整字写回 A/D，完成后才放行显式访问。失败 SC 仍查写权限，可置 A，保持 D。AMO 按写权限翻译一次，地址保留到写完成。页表读改写的互斥依赖单写入者。增加其他 hart 或 DMA 前要重审。
+- 无 TLB。需要翻译的取指在 ROB 空时开始，期间不派发其他指令。取指遍历有在途请求时推迟中断，完成后可在派发前陷入。数据翻译归队首所有，中断等待该指令退休。此实现牺牲翻译模式下的执行重叠，Bare 仍可乱序执行。
+- 轨迹中 P/p 为 PTE 读请求和响应，W/w 为 A/D 写请求和完成。显式 L/l、S/s 记录物理地址及数据，退休和陷入保留虚拟 PC。[同址和别名程序](system/sv39.S)共用[逐事件检查器](system/sv39_oracle.py)。[故障程序](system/sv39_faults.S)按[预期陷入和映射](system/sv39_faults.py)核对。另查[脏行写回、签名和负控](system/sv39_cases.py)。
 
 <a id="atomic"></a>
 ## 单核 A
 
 [原子单元](rtl/ooo_atomic.sv)只在 ROB 队首获得执行权。访存期间指令和操作数留在原槽位。所有 aq/rl 组合在本单 hart、无其他 RAM 写入者的环境里都按序访问。无 AXI 原子事务。增加第二个写入者或开放设备访问前须重新确定互斥和排序。
 
-- [可写域](rtl/ooo_ram_map.sv)与缓存桥共用。A 指令直接使用 rs1 的完整 64 位地址，仅允许自然对齐的 PSRAM、SRAM。非法编码先报 2，错位报 4/6，越界或禁区报 5/7，斜线前为 LR，后为 SC 或 AMO。普通 Flash 读保持。平坦口注入的 AMO 读错也报 7。
-- LR 在读完成后记录地址和宽度。保留跨分支改向，复位、成功的普通写或 AMO、正常结束的 SC、陷入或成功的 xRET 都会清除。SC 先检查地址权限，保留失配时返回 1 且没有数据事务，匹配时等写完成再返回 0。
+- [可写域](rtl/ooo_ram_map.sv)与缓存桥共用。A 指令用 rs1 给出的完整 64 位有效地址，若开启翻译则检查对应物理地址，仅允许自然对齐的 PSRAM、SRAM。非法编码先报 2，错位报 4/6，越界或禁区报 5/7，斜线前为 LR，后为 SC 或 AMO。普通 Flash 读保持。平坦口注入的 AMO 读错也报 7。
+- LR 在读完成后记录物理地址和宽度。保留跨分支改向，复位、成功的普通写或 AMO、正常结束的 SC、陷入或成功的 xRET 都会清除。SC 先检查地址权限，保留失配时返回 1 且没有数据事务，匹配时等写完成再返回 0。
 - AMO 读完锁存旧值，写完成后只退休一次。W 形式用低 32 位计算，读出的旧值符号扩展到 64 位，写掩码保留相邻字。rd=x0 仍执行访存。
 
 ### 运行及判据
@@ -86,7 +98,7 @@ make -C npc/ooo -j2 DIV=compact ppa
 
 ### CPU 与缓存的接口
 
-[ooo_cache_core](rtl/ooo_cache_core.sv) 使用原 CPU 端口。I、D 各允许一笔在途。取指握手后等待缓存脉冲，ROB 满时保存指令，改向时排空旧请求。即使目标 PC 没变也不能把旧响应当成新响应。越界 PC 进入 ROB 时记录 cause 1，等到队首再报告。数据请求由不可撤销的队首发起，在缓存接收当拍只发一次，匹配读或写完成后才交付结果。读掩码在低位，写掩码与数据按地址低三位移到对应字节道。
+[ooo_cache_core](rtl/ooo_cache_core.sv) 使用原 CPU 端口。I、D 各允许一笔在途。取指握手后等待缓存脉冲，ROB 满时保存指令，改向时排空旧请求。即使目标 PC 没变也不能把旧响应当成新响应。越界 PC 进入 ROB 时记录 cause 1，等到队首再报告。数据端由队首显式访问或页表遍历器发起，在缓存接收当拍只发一次，匹配读或写完成后才交付结果。读掩码在低位，写掩码与数据按地址低三位移到对应字节道。
 
 | 物理范围，含首尾 | 允许的访问 |
 |---|---|

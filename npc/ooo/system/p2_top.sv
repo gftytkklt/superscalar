@@ -22,7 +22,7 @@ module p2_top (
     output wire [31:0] insn, addr,
     output wire [4:0] rd,
     output wire [7:0] mask,
-    output wire is_ooo, to_s,
+    output wire is_ooo, to_s, ptw,
     output wire [1:0] priv_mode,
     output wire [63:0] trap_target, tval
 );
@@ -50,6 +50,7 @@ module p2_top (
     assign load_data = dut.mem_rdata >> {dut.mem_addr[2:0], 3'b0};
 `ifdef P2_OOO
     assign is_ooo = 1;
+    assign ptw = dut.cpu_core_e.core.walk_request;
     assign retire = dut.cpu_core_e.core.retire_valid;
     assign trap = dut.cpu_core_e.core.trap_valid;
     assign pc = trap ? dut.cpu_core_e.core.trap_pc : dut.cpu_core_e.core.retire_pc;
@@ -63,6 +64,7 @@ module p2_top (
     assign result = dut.cpu_core_e.core.retire_data;
 `else
     assign is_ooo = 0;
+    assign ptw = 0;
     assign {priv_mode, tval, trap_target, to_s} = 0;
     wire breakpoint_issue = dut.cpu_core_e.IF_ID_valid && !dut.cpu_core_e.IF_ID_bubble &&
         dut.cpu_core_e.ID_EX_allowin && dut.cpu_core_e.csr_intr &&

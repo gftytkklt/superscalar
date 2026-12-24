@@ -6,7 +6,7 @@ module ooo_atomic (
     input  wire [31:0] insn,
     input  wire [63:0] addr, rhs, rdata,
     input  wire        ready, error,
-    output wire        request, write, done,
+    output wire        request, write, done, pre_fault, match_lr,
     output wire [63:0] wdata, result,
     output wire [3:0]  cause
 );
@@ -23,13 +23,14 @@ module ooo_atomic (
     wire illegal = !valid_op || !(word_op || insn[14:12] == 3'b011);
     wire misaligned = word_op ? |addr[1:0] : |addr[2:0];
     wire ram;
-    ooo_ram_map region (.addr(addr), .allowed(ram));
+    ooo_ram_map region (.addr(addr), .allowed(ram), .flash());
 
     reg reserved, reserved_word, write_phase;
     reg [63:0] reserved_addr, old_value;
-    wire match_lr = reserved && reserved_addr == addr && reserved_word == word_op;
+    assign match_lr = reserved && reserved_addr == addr && reserved_word == word_op;
     // Preflight even a failing SC and the read half of a read-modify-write.
-    wire permitted = !illegal && !misaligned && ram;
+    assign pre_fault = illegal || misaligned;
+    wire permitted = !pre_fault && ram;
     assign request = active && permitted && (!sc || match_lr);
     assign write = request && (sc || write_phase);
     wire transfer = request && ready;

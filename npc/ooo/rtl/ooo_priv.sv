@@ -13,6 +13,8 @@ module ooo_priv (
     output wire [3:0]  sys_cause,
     output wire        xret,
     output wire [63:0] return_pc,
+    output wire        vm_sync, translate_i, translate_d, data_user, sum, mxr,
+    output wire [43:0] root_ppn,
     output wire        irq_pending,
     output wire [3:0]  irq_code,
     output wire [63:0] trap_target,
@@ -25,6 +27,14 @@ module ooo_priv (
     reg [63:0] mstatus, mie, medeleg, mideleg, mtvec, stvec;
     reg [63:0] mscratch, sscratch, mepc, sepc, mcause, scause, mtval, stval;
     reg [63:0] mcounteren, scounteren, cycles, instret;
+    reg [63:0] satp;
+    wire [1:0] data_mode = mode == M && mstatus[17] ? mstatus[12:11] : mode;
+    assign translate_i = satp[63] && mode != M;
+    assign translate_d = satp[63] && data_mode != M;
+    assign data_user = data_mode == U;
+    assign sum = mstatus[18];
+    assign mxr = mstatus[19];
+    assign root_ppn = satp[43:0];
     reg ssip, stip;
     wire [63:0] mip = {56'b0, mtip, 1'b0, stip, 3'b0, ssip, 1'b0};
 
@@ -74,7 +84,7 @@ module ooo_priv (
             12'h142: result = scause;
             12'h143: result = stval;
             12'h144: result = mip & mideleg;
-            12'h180: accessible = !tvm; // satp is fixed to Bare
+            12'h180: begin accessible = !tvm; result = satp; end
             12'h300: result = mstatus;
             12'h301: result = MISA;
             12'h302: result = medeleg;
@@ -98,8 +108,9 @@ module ooo_priv (
     wire system_op = insn[6:0] == 7'h73;
     wire mret = insn == 32'h3020_0073 && mode == M;
     wire sret = insn == 32'h1020_0073 && (mode == M || (mode == S && !mstatus[22]));
-    // No page-table cache or sleep state in the bare system.
+    // No TLB. Serialize all fence scopes and discard younger fetches.
     wire fence_vma = (insn & 32'hfe00_7fff) == 32'h1200_0073 && mode != U && !tvm;
+    assign vm_sync = fence_vma || (csr_op && csr_write && addr == 12'h180);
     wire wfi = insn == 32'h1050_0073 && (mode == M || (mode == S && !mstatus[21]));
     assign xret = mret || sret;
     assign return_pc = mret ? mepc : sepc;
@@ -120,6 +131,7 @@ module ooo_priv (
     always @(posedge clk) begin
         if (rst) begin
             mode <= M;
+            satp <= 0;
             mstatus <= XLEN_FIELDS | 64'h1800;
             mie <= 0;
             ssip <= 0;
@@ -180,6 +192,8 @@ module ooo_priv (
                     12'h142: scause <= next;
                     12'h143: stval <= next;
                     12'h144: if (mideleg[1]) ssip <= next[1];
+                    // WARL: an unsupported MODE leaves the entire CSR unchanged.
+                    12'h180: if (next[63:60] == 0 || next[63:60] == 8) satp <= next;
                     12'h300: mstatus <= {next_status[63:13],
                                          next[12:11] == 2 ? U : next[12:11], next_status[10:0]};
                     12'h302: medeleg <= next & 64'hb3ff;
@@ -192,7 +206,7 @@ module ooo_priv (
                     12'h342: mcause <= next;
                     12'h343: mtval <= next;
                     12'h344: begin ssip <= next[1]; stip <= next[5]; end
-                    default: ; // fixed WARL values (misa, satp)
+                    default: ; // fixed WARL value (misa)
                 endcase
             end
         end

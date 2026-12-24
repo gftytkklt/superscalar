@@ -15,6 +15,7 @@ NEMU = Path("../../nemu")
 MODELS = ("old", "ooo")
 PROGRAMS = ("shift_fwd", "bug3_div", "lduse_fwd", "cache_data", "cache_probe")
 PRIV = ("m1_p5_priv", "m1_p5_tvm_tsr", "m1_p6_atomic", "priv_faults")
+SV39 = ("sv39", "sv39_alias", "sv39_faults")
 ORACLE = [sys.executable, "-B", "system/oracle.py"]
 
 
@@ -102,6 +103,9 @@ class Suite:
             paths.extend([NEMU / "src/isa/riscv32/reg.c", NEMU / "src/isa/riscv32/system/intr.c",
                           NEMU / "src/isa/riscv32/local-include/reg.h", NEMU / "src/cpu/cpu-exec.c",
                           Path("sim/priv_irq.S"), Path("sim/priv_irq_tb.sv"), build / "priv/priv_irq.bin"])
+        if "sv39" in extra:
+            paths.extend([NEMU / "src/isa/riscv32/system/mmu.c", Path("sim/sv39_ptw_tb.sv"),
+                          Path("sim/sv39_irq.S"), Path("sim/sv39_irq_tb.sv"), build / "sv39/sv39_irq.bin"])
         files = {str(p): sha(p) for p in sorted(paths)}
         files.update({str(path): self.hashes[key] for key, path in self.inputs.items()})
         (out / "inputs.json").write_text(json.dumps(files, indent=2) + "\n")
@@ -264,20 +268,50 @@ class Suite:
             require("pc=0x300000fc x6 RTL=0x82 REF=0x2" in line, f"expected MTIP mismatch: {line}")
             print("[PASS] rejected priv mismatched MTIP")
 
+    def translated(self, name):
+        from sv39_cases import mutations, physical as sv39_physical
+        from sv39_faults import check
+        image = self.verified(name)
+        args = [sys.executable, "-B", "system/sv39_oracle.py", self.verified("ref"), image]
+        baseline = self.verified("sv39")
+        for delay in (0, 3):
+            prefix = self.out / f"{name}-{delay}"
+            marker = self.simulate("ooo", name, delay, prefix, no_clint=True)
+            trace = prefix.with_suffix(".trace")
+            if name == "sv39_faults":
+                result = check(image, trace)
+            else:
+                result = invoke(prefix.with_suffix(".check"), args + [trace, baseline], "[PASS] sv39 ")
+            writes = sv39_physical(trace, prefix.with_suffix(".bus"))
+            cycles = marker.split("cycle=")[1].split()[0]
+            print(f"{result} delay={delay} cycle={cycles} written={writes}B")
+        for label, rows, reason in mutations(trace, name):
+            bad = self.out / f"sv39-bad-{label}.trace"
+            bad.write_text("".join(" ".join(row) + "\n" for row in rows))
+            if name == "sv39_faults":
+                rejected(f"sv39 {label}", lambda: check(image, bad), reason)
+            else:
+                line = invoke(bad.with_suffix(".log"), args + [bad, baseline], "[FAIL] sv39 ", True)
+                require(reason in line, f"{label} failed for wrong reason: {line}")
+                print(f"[PASS] rejected sv39 {label}")
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, default=Path("build"))
     parser.add_argument("--atomic", action="store_true")
     parser.add_argument("--priv", action="store_true")
+    parser.add_argument("--sv39", action="store_true")
     args = parser.parse_args()
     extra, faults = (), {}
-    if args.atomic or args.priv:
+    if args.atomic or args.priv or args.sv39:
         from atomic_cases import UA, fault_cases
         require(len(UA) == 18, "incomplete RV64A AMO matrix")
         extra, faults = ("atomic_probe", "atomic_jobs", *UA, "ua_lrsc"), fault_cases()
-    priv = PRIV if args.priv else ()
-    out = Path(tempfile.mkdtemp(prefix="run-", dir=args.build / ("priv" if priv else "p3" if extra else "p2")))
+    priv = PRIV if args.priv or args.sv39 else ()
+    vm = SV39 if args.sv39 else ()
+    folder = "sv39" if vm else "priv" if priv else "p3" if extra else "p2"
+    out = Path(tempfile.mkdtemp(prefix="run-", dir=args.build / folder))
     print(f"Evidence {out}", flush=True)
     native = [NEMU / ".config", NEMU / "build/riscv64-nemu-interpreter-so",
               NEMU / "build/riscv64-nemu-interpreter"]
@@ -285,7 +319,7 @@ def main():
         return {str(p): sha(p) if p.is_file() else None for p in native}
     before = state()
     try:
-        suite = Suite(out, args.build, extra + priv)
+        suite = Suite(out, args.build, extra + priv + vm)
         suite.compare()
         suite.exceptions(faults)
         suite.negatives()
@@ -293,6 +327,8 @@ def main():
             suite.atomic(name)
         for name in priv:
             suite.privileged(name)
+        for name in vm:
+            suite.translated(name)
         for key in suite.inputs:
             suite.verified(key)
     finally:

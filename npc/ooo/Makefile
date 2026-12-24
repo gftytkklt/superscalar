@@ -12,7 +12,7 @@ OUT := $(BUILD)/$(DIV)
 export CCACHE_DISABLE := 1
 LEGACY := $(BUILD)/legacy_mdu.v
 RTL := rtl/ooo_core.sv rtl/ooo_execute.sv rtl/ooo_mdu.sv rtl/ooo_div.sv \
-       rtl/ooo_atomic.sv rtl/ooo_ram_map.sv rtl/ooo_priv.sv $(LEGACY)
+       rtl/ooo_atomic.sv rtl/ooo_ram_map.sv rtl/ooo_priv.sv rtl/ooo_sv39.sv $(LEGACY)
 TESTS := shift_fwd bug3_div lduse_fwd
 IMAGES := $(addprefix $(BUILD)/img/,$(addsuffix .bin,$(TESTS)))
 CROSS := riscv64-linux-gnu-
@@ -73,17 +73,29 @@ P2_IMAGES := $(IMAGES) $(BUILD)/img/cache_data.bin $(BUILD)/img/cache_probe.bin
 .PHONY: system atomic atomic-unit old-model ooo-model cache-unit axi-unit
 ISA := ../../am-kernels/tests/riscv-tests/isa
 UA := lrsc $(foreach op,add and max maxu min minu or swap xor,amo$(op)_w amo$(op)_d)
-atomic priv: atomic-unit $(BUILD)/img/atomic_probe.bin $(BUILD)/img/atomic_jobs.bin \
+atomic priv sv39: atomic-unit $(BUILD)/img/atomic_probe.bin $(BUILD)/img/atomic_jobs.bin \
         $(addprefix $(BUILD)/img/ua_,$(addsuffix .bin,$(UA)))
-system atomic priv: cache-unit axi-unit old-model ooo-model $(P2_IMAGES)
+system atomic priv sv39: cache-unit axi-unit old-model ooo-model $(P2_IMAGES)
 	python3 -B system/run.py --build $(BUILD) $(if $(filter-out system,$@),--$@)
 
 .PHONY: priv priv-unit
 PRIV_CC := $(CROSS)gcc -march=rv64ima_zicsr_zifencei -mabi=lp64 -fno-pic -mno-relax \
            -nostdlib -static -Wl,--build-id=none,-Ttext=0x30000000,-Tdata=0x0f000000
 PRIV_TESTS := m1_p5_priv m1_p5_tvm_tsr m1_p6_atomic priv_faults
-priv: priv-unit $(addprefix $(BUILD)/img/,$(addsuffix .bin,$(PRIV_TESTS)))
-$(BUILD)/img/priv_faults.bin: system/priv_faults.S Makefile
+priv sv39: priv-unit $(addprefix $(BUILD)/img/,$(addsuffix .bin,$(PRIV_TESTS)))
+.PHONY: sv39 sv39-unit ptw-unit
+sv39: sv39-unit $(BUILD)/img/sv39.bin $(BUILD)/img/sv39_alias.bin $(BUILD)/img/sv39_faults.bin
+sv39-unit: ptw-unit
+ptw-unit: sim/sv39_ptw_tb.sv rtl/ooo_sv39.sv rtl/ooo_ram_map.sv
+	@mkdir -p $(BUILD)/sv39
+	iverilog -g2012 -s sv39_ptw_tb -o $(BUILD)/sv39/ptw_tb $^
+	vvp $(BUILD)/sv39/ptw_tb
+
+$(BUILD)/img/sv39_alias.bin: system/sv39.S Makefile
+	@mkdir -p $(@D)
+	$(PRIV_CC) -DSV39_ALIAS -o $@.elf $<
+	$(CROSS)objcopy -O binary -j .text $@.elf $@
+$(BUILD)/img/priv_faults.bin $(BUILD)/img/sv39.bin $(BUILD)/img/sv39_faults.bin: $(BUILD)/img/%.bin: system/%.S Makefile
 	@mkdir -p $(@D)
 	$(PRIV_CC) -o $@.elf $<
 	$(CROSS)objcopy -O binary -j .text $@.elf $@
@@ -94,13 +106,13 @@ $(BUILD)/img/m1_%.bin: ../../nemu/tests/m1_%.S Makefile
 	python3 -c 'import sys; sys.exit(any(open(sys.argv[1],"rb").read()))' $@.data
 	$(CROSS)objcopy -O binary -j .text $@.elf $@
 
-priv-unit: $(RTL) sim/priv_irq.S sim/priv_irq_tb.sv
-	@mkdir -p $(BUILD)/priv
-	$(PRIV_CC) -o $(BUILD)/priv/priv_irq.elf sim/priv_irq.S
-	$(CROSS)objcopy -O binary -j .text $(BUILD)/priv/priv_irq.elf $(BUILD)/priv/priv_irq.bin
-	cd $(BUILD)/priv && od -An -v -tx4 -w4 --endian=little priv_irq.bin >priv_irq.hex
-	iverilog -g2012 -s priv_irq_tb -o $(BUILD)/priv/irq_tb sim/priv_irq_tb.sv $(RTL)
-	cd $(BUILD)/priv && vvp irq_tb
+priv-unit sv39-unit: %-unit: $(RTL) sim/%_irq.S sim/%_irq_tb.sv
+	@mkdir -p $(BUILD)/$*
+	$(PRIV_CC) -o $(BUILD)/$*/$*_irq.elf sim/$*_irq.S
+	$(CROSS)objcopy -O binary -j .text $(BUILD)/$*/$*_irq.elf $(BUILD)/$*/$*_irq.bin
+	cd $(BUILD)/$* && od -An -v -tx4 -w4 --endian=little $*_irq.bin >$*_irq.hex
+	iverilog -g2012 -s $*_irq_tb -o $(BUILD)/$*/irq_tb sim/$*_irq_tb.sv $(RTL)
+	cd $(BUILD)/$* && vvp irq_tb
 
 atomic-unit: $(RTL) sim/atomic_tb.sv
 	@mkdir -p $(BUILD)/p3
