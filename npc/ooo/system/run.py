@@ -14,6 +14,7 @@ from oracle import events, require
 NEMU = Path("../../nemu")
 MODELS = ("old", "ooo")
 PROGRAMS = ("shift_fwd", "bug3_div", "lduse_fwd", "cache_data", "cache_probe")
+PRIV = ("m1_p5_priv", "m1_p5_tvm_tsr", "m1_p6_atomic", "priv_faults")
 ORACLE = [sys.executable, "-B", "system/oracle.py"]
 
 
@@ -96,6 +97,11 @@ class Suite:
             paths.extend(isa / "rv64ua" / f"{n[3:]}.S" for n in extra if n.startswith("ua_"))
             paths.extend([Path("sim/atomic_tb.sv"), NEMU / "src/isa/riscv32/inst.c",
                           NEMU / "src/memory/vaddr.c", NEMU / "src/memory/paddr.c"])
+        if "priv_faults" in extra:
+            paths.extend(NEMU / "tests" / f"{n}.S" for n in PRIV if n.startswith("m1_"))
+            paths.extend([NEMU / "src/isa/riscv32/reg.c", NEMU / "src/isa/riscv32/system/intr.c",
+                          NEMU / "src/isa/riscv32/local-include/reg.h", NEMU / "src/cpu/cpu-exec.c",
+                          Path("sim/priv_irq.S"), Path("sim/priv_irq_tb.sv"), build / "priv/priv_irq.bin"])
         files = {str(p): sha(p) for p in sorted(paths)}
         files.update({str(path): self.hashes[key] for key, path in self.inputs.items()})
         (out / "inputs.json").write_text(json.dumps(files, indent=2) + "\n")
@@ -105,10 +111,13 @@ class Suite:
         require(sha(path) == self.hashes[key], f"{key} identity mismatch")
         return path
 
-    def simulate(self, model, name, delay, prefix, *, image=None, fault="none", failure=None):
+    def simulate(self, model, name, delay, prefix, *, image=None, fault="none", failure=None,
+                 no_clint=False):
         binary = self.verified(model)
         args = [binary, image or self.verified(name), prefix.with_suffix(".trace"),
                 prefix.with_suffix(".bus"), str(delay), fault, name]
+        if no_clint:
+            args.append("--no-clint")
         return invoke(prefix.with_suffix(".log"), args,
                       failure or f"[PASS] model {model} ", bool(failure))
 
@@ -225,18 +234,50 @@ class Suite:
                 require(reason in line, f"{label} failed for wrong reason: {line}")
                 print(f"[PASS] rejected {label}")
 
+    def privileged(self, name):
+        from priv_cases import directed, mutations
+        args = [sys.executable, "-B", "system/priv_oracle.py",
+                self.verified("ref"), self.verified(name)]
+        for delay in (0, 3):
+            prefix = self.out / f"{name}-{delay}"
+            marker = self.simulate("ooo", name, delay, prefix, no_clint=name != "priv_faults")
+            trace, bus = prefix.with_suffix(".trace"), prefix.with_suffix(".bus")
+            if name == "priv_faults":
+                result = directed(self.verified(name), trace, bus)
+            else:
+                result = invoke(prefix.with_suffix(".check"), args + [trace], "[PASS] priv ")
+            writes = physical(trace, bus, name)
+            cycles = marker.split("cycle=")[1].split()[0]
+            print(f"{result} delay={delay} cycle={cycles} written={writes}B")
+        if name == "m1_p5_priv":
+            for label, rows, reason in mutations(trace):
+                bad = self.out / f"priv-bad-{label}.trace"
+                bad.write_text("".join(" ".join(row) + "\n" for row in rows))
+                line = invoke(bad.with_suffix(".log"), args + [bad], "[FAIL] priv ", True)
+                require(reason in line, f"{label} failed for wrong reason: {line}")
+                print(f"[PASS] rejected priv {label}")
+            # A device-free REF must detect the extra MTIP bit from the original CLINT.
+            mismatch = self.out / "priv-mtip"
+            self.simulate("ooo", name, 3, mismatch)
+            line = invoke(mismatch.with_suffix(".check"), args + [mismatch.with_suffix(".trace")],
+                          "[FAIL] priv ", True)
+            require("pc=0x300000fc x6 RTL=0x82 REF=0x2" in line, f"expected MTIP mismatch: {line}")
+            print("[PASS] rejected priv mismatched MTIP")
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, default=Path("build"))
     parser.add_argument("--atomic", action="store_true")
+    parser.add_argument("--priv", action="store_true")
     args = parser.parse_args()
     extra, faults = (), {}
-    if args.atomic:
+    if args.atomic or args.priv:
         from atomic_cases import UA, fault_cases
         require(len(UA) == 18, "incomplete RV64A AMO matrix")
         extra, faults = ("atomic_probe", "atomic_jobs", *UA, "ua_lrsc"), fault_cases()
-    out = Path(tempfile.mkdtemp(prefix="run-", dir=args.build / ("p3" if extra else "p2")))
+    priv = PRIV if args.priv else ()
+    out = Path(tempfile.mkdtemp(prefix="run-", dir=args.build / ("priv" if priv else "p3" if extra else "p2")))
     print(f"Evidence {out}", flush=True)
     native = [NEMU / ".config", NEMU / "build/riscv64-nemu-interpreter-so",
               NEMU / "build/riscv64-nemu-interpreter"]
@@ -244,12 +285,14 @@ def main():
         return {str(p): sha(p) if p.is_file() else None for p in native}
     before = state()
     try:
-        suite = Suite(out, args.build, extra)
+        suite = Suite(out, args.build, extra + priv)
         suite.compare()
         suite.exceptions(faults)
         suite.negatives()
         for name in extra:
             suite.atomic(name)
+        for name in priv:
+            suite.privileged(name)
         for key in suite.inputs:
             suite.verified(key)
     finally:

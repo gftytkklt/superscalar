@@ -1,7 +1,7 @@
 // Bare-core verification shell. Keep the original core-to-AXI path intact.
 // All events describe the rising edge at which the probed transfer occurs.
 module p2_top (
-    input wire clock, reset,
+    input wire clock, reset, test_clint,
     input wire io_master_awready, io_master_wready, io_master_bvalid,
     input wire [3:0] io_master_bid,
     input wire [1:0] io_master_bresp,
@@ -22,7 +22,9 @@ module p2_top (
     output wire [31:0] insn, addr,
     output wire [4:0] rd,
     output wire [7:0] mask,
-    output wire is_ooo
+    output wire is_ooo, to_s,
+    output wire [1:0] priv_mode,
+    output wire [63:0] trap_target, tval
 );
     ysyx_22040750 dut (
         .io_interrupt(1'b0),
@@ -51,12 +53,17 @@ module p2_top (
     assign retire = dut.cpu_core_e.core.retire_valid;
     assign trap = dut.cpu_core_e.core.trap_valid;
     assign pc = trap ? dut.cpu_core_e.core.trap_pc : dut.cpu_core_e.core.retire_pc;
-    assign insn = dut.cpu_core_e.core.retire_insn;
-    assign cause = {60'b0, dut.cpu_core_e.core.trap_cause};
+    assign insn = dut.cpu_core_e.core.trap_irq ? 0 : dut.cpu_core_e.core.retire_insn;
+    assign cause = {dut.cpu_core_e.core.trap_irq, 59'b0, dut.cpu_core_e.core.trap_cause};
+    assign priv_mode = dut.cpu_core_e.core.priv_mode;
+    assign tval = dut.cpu_core_e.core.trap_tval;
+    assign trap_target = dut.cpu_core_e.core.trap_target;
+    assign to_s = dut.cpu_core_e.core.trap_to_s;
     assign rd = dut.cpu_core_e.core.retire_rd;
     assign result = dut.cpu_core_e.core.retire_data;
 `else
     assign is_ooo = 0;
+    assign {priv_mode, tval, trap_target, to_s} = 0;
     wire breakpoint_issue = dut.cpu_core_e.IF_ID_valid && !dut.cpu_core_e.IF_ID_bubble &&
         dut.cpu_core_e.ID_EX_allowin && dut.cpu_core_e.csr_intr &&
         dut.cpu_core_e.csr_intr_no == 3 && dut.cpu_core_e.IF_ID_inst == 32'h00100073;

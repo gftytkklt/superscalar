@@ -1,6 +1,6 @@
 # npc/verif/records —— 归档区（历史调试过程与经验记录）
 
-> **2026-12-24 新核 OOO-P3** · [单核 A 的程序执行、异常与访存检查](process/ooo-p3/README.md) · [复现及证据](process/ooo-p3/evidence/README.md)。
+> **2026-12-24 新核 OOO-P3** · [单核 A 的程序执行、异常与访存检查](process/ooo-p3/README.md) · [单核 A 证据](process/ooo-p3/evidence/README.md) · [M/S/U 程序、陷入和中断](process/ooo-p3/priv/README.md) · [特权验证证据](process/ooo-p3/priv/evidence/README.md)。
 
 > **2026-12-24 新核 OOO-P2** · [缓存接入与原核、新核、NEMU 对拍](process/ooo-p2/README.md) · [复现与证据摘录](process/ooo-p2/evidence/README.md)。
 

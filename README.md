@@ -5,7 +5,7 @@
 | 查阅目的 | 入口 |
 |---|---|
 | 处理器、验证与调试 | [NPC 架构](npc/README.md) → [验证环境](npc/verif/README.md) → [项目总览](npc/verif/docs/PROJECT_OVERVIEW.md) |
-| 乱序 CPU 原型 | [目标架构](npc/verif/docs/ooo/README.md) · [单宽 RTL 与复现](npc/ooo/README.md) · [正确性与 PPA 对照](npc/verif/records/process/ooo-p1/README.md) · [裸核对拍](npc/verif/records/process/ooo-p2/README.md) · [单核 A](npc/verif/records/process/ooo-p3/README.md) |
+| 乱序 CPU 原型 | [目标架构](npc/verif/docs/ooo/README.md) · [单宽 RTL 与复现](npc/ooo/README.md) · [正确性与 PPA 对照](npc/verif/records/process/ooo-p1/README.md) · [裸核对拍](npc/verif/records/process/ooo-p2/README.md) · [单核 A](npc/verif/records/process/ooo-p3/README.md) · [特权与陷入](npc/verif/records/process/ooo-p3/priv/README.md) |
 | 阶段成果及证据 | [系统修复与审阅](npc/verif/records/process/project-history/README.md#system) · [CCR / CRP](npc/verif/records/process/project-history/README.md#ccr) · [NPC / Linux 前置审阅](npc/verif/records/process/project-history/README.md#reviews) |
 | Agent 工作 | [全局规则](AGENTS.md) · [操作目录与协作流程](agent/README.md) · [本地检查点](.agent/CURRENT_STATE.md) |
 

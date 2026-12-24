@@ -1,8 +1,8 @@
 # 单宽乱序 RV64 整数核
 
-[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [OOO-P3 单核 A](../verif/records/process/ooo-p3/README.md) · [原核](../README.md)
+[架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [OOO-P3 单核 A](../verif/records/process/ooo-p3/README.md) · [特权与陷入](../verif/records/process/ooo-p3/priv/README.md) · [原核](../README.md)
 
-`ooo_core` 是独立、可综合的单 hart 原型。它从 `0x30000000` 执行整数程序，可越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。已支持在两段 RAM 中执行 RV64A 的 LR/SC 与 AMO。双核、双发射、特权、Sv39 和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
+`ooo_core` 是独立、可综合的单 hart 原型。它从 `0x30000000` 执行整数程序，可越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。可在两段 RAM 中执行 RV64A 的 LR/SC 与 AMO，并在 M/S/U 间切换、处理异常和响应中断。双核、双发射、Sv39 和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
 
 ## 复现
 
@@ -14,6 +14,7 @@ make -C npc/ooo DIV=legacy lint
 make -C npc/ooo compare
 make -C npc/ooo system
 make -C npc/ooo atomic
+make -C npc/ooo priv
 make -C npc/ooo -j2 DIV=legacy ppa
 make -C npc/ooo -j2 DIV=compact ppa
 ```
@@ -21,6 +22,7 @@ make -C npc/ooo -j2 DIV=compact ppa
 - `make -C npc/ooo` 默认选紧凑除法器，运行模块向量和两档整核回归。单独运行可选 `unit`、`test4`、`test8`。依赖 Python 3、Icarus、Verilator、C++17 与 `riscv64-linux-gnu-` 交叉工具链。
 - `compare` 先跑复用原除法器的 `legacy`，再跑 `compact`。每种配置用独立顺序模型核对退休和访存，另要求篡改写回数据时检查器明确报错。固定 ROB 深度下再比较两份逐例摘要和周期。检查日志见 `build/{legacy,compact}/test{4,8}.log` 和 `inject{4,8}.log`。
 - `atomic` 包含 `system` 的全部检查，增加单核 A 的端口测试、实际程序、异常和负控。需要本机 `am-kernels/tests/riscv-tests/isa` 的 rv64ua 源码和标量宏，见[单核 A](#atomic)。只跑端口测试用 `atomic-unit`。设 `BUILD=build/p3/check` 可隔离本轮输出。
+- `priv` 包含 `atomic` 的全部检查，再运行[特权程序与中断检查](#priv)。使用本机 NEMU 的三份汇编测试，输出在 `$(BUILD)/priv/run-*`。仅运行平坦接口中断测试用 `priv-unit`。
 - `ppa4`、`ppa8` 或 `ppa` 分别在独立目录运行 Yosys、ABC 和工作区的 `yosys-sta`。命令打印当次报告目录，查看 `summary.json`、`stat.txt`、`ooo_core.rpt`、`ooo_core.cap` 和 `ooo_core.pwr`。需要本地 iEDA、Nangate45 典型库和约束脚本。流程退出 0 表示生成并核对了报告，时序余量、功耗假设须另读。
 
 ## 数据通路
@@ -31,7 +33,7 @@ make -C npc/ooo -j2 DIV=compact ppa
                        │     └→ 仅队首可访存或改向       │
                        └────────────────── 单完成口 ←───┘
                               队首退休 → 架构 GPR
-                              队首异常 → 报告并停机
+                              队首异常 → 记录 CSR、撤销年轻指令、跳转
 ```
 
 1. [顶层](rtl/ooo_core.sv)每拍最多派发、发射、完成、退休各一条。ROB 深度为 2 的幂，本阶段实测 4、8。每个槽保存 PC、指令、源标签、目的寄存器、值与异常。派发先取源映射，再覆盖目的映射。x0 不分配映射。满队列即使同拍退休也等到下一拍再收指令。
@@ -49,9 +51,19 @@ make -C npc/ooo -j2 DIV=compact ppa
 | 数据 | `dmem_valid && dmem_ready` 同拍完成一笔。等待时保持请求。64 位字节地址，`1 << dmem_size` 为字节数，读写数据均在低位，小端。写只在 `dmem_write && !dmem_error` 的有效握手时生效。无拆分响应。 |
 | 完成 | `complete_valid` 与 `complete_pc` 用于观察乱序，包含错路或故障指令。仅 Verilator 暴露 `kill_mdu` 检查冲刷覆盖。 |
 | 退休 | `retire_valid` 交付 PC、指令、rd 和数据，rd 为 0 时忽略写值。每笔成功写存储先在不可撤销的队首握手，随后退休。 |
-| 异常 | `trap_valid` 与退休互斥，给出故障 PC 和 cause 一拍，随后停机至复位。支持目标错位 0、取指访问错 1、非法 2、EBREAK 3、读错位/访问错 4/5、写错位/访问错 6/7、ECALL 11。未实现 CSR 陷入入口。 |
+| 陷入 | `trap_valid` 与退休互斥。`trap_pc` 为故障 PC 或中断恢复 PC。`trap_irq` 给出 cause 的最高位，`trap_cause` 给出低四位。`trap_tval` 是附加值，`trap_target` 是处理入口，`trap_to_s` 标识 S 态处理，`priv_mode` 是陷入前的模式。 |
+| 中断 | `mtip` 接缓存桥的 `I_mtip` 电平。软件在 M 态可置 SSIP/STIP，S 态可通过 sip 写已委托的 SSIP。 |
 
-平坦回归使用独立指令映像、稀疏数据 RAM 和本地顺序模型。FENCE 由访存串行化满足，FENCE.I 触发非法指令。两种环境均无新核地址翻译、副核或中断支持。
+平坦回归使用独立指令映像、稀疏数据 RAM 和本地顺序模型。FENCE 由访存串行化满足，FENCE.I 触发非法指令。P1 compare 和早期平坦接口测试显式使用 `PRIVILEGED=0`，保留首次异常后停机的契约。缓存系统和中断测试默认启用特权。两种环境均无新核地址翻译或副核。
+
+<a id="priv"></a>
+## 特权与陷入
+
+[特权模块](rtl/ooo_priv.sv)默认从 M 态启动。SYSTEM 在 ROB 队首执行，CSR 读值走普通写回口，写入和 xRET 只在退休时生效。异常、中断与成功的 MRET/SRET 清除 LR 保留和所有在途年轻指令。委托遵循 medeleg/mideleg，M 态不会向下委托。直接模式取向量基址，向量模式仅在中断时加上四倍原因号。
+
+- 支持目标错位 0、取指访问错 1、非法 2、断点 3、读错位和访问错 4/5、写错位和访问错 6/7，以及 U/S/M ECALL 8/9/11。地址错误保留完整 64 位值。非法指令记录 32 位编码，断点记录 PC。ECALL 和中断的 tval 为零。
+- 按使能、委托和当前模式筛选中断，按 MTIP、SSIP、STIP 的顺序响应。在 ROB 为空或上一条已退休时才接收，已发出的访存和 AMO 先完成。切换特权后重新判断使能。satp 固定为 Bare，合法 WFI 与 SFENCE.VMA 串行完成。cycle、time 使用核周期计数，instret 计正常退休。未接平台时间源、PMP 或外部中断控制器。
+- 特权轨迹在下述 R/T 格式末尾增加 `mode to_s target`，T 的 data 记录 tval，中断的 insn 为零。[对拍器](system/priv_oracle.py)逐条比较 PC 和 GPR，另用指令和 CSR 状态推导陷入、返回与委托。三份无设备 REF 程序在验证外壳使用 `--no-clint` 拉低 MTIP。原 CLINT 的 mtimecmp 复位为零，默认输出高电平。[定向程序](system/priv_faults.S)保留该输入，处理程序内的断点继续执行，仅以指定出口的 EBREAK 结束。[平坦测试](sim/priv_irq_tb.sv)独立注入可控制的中断。
 
 <a id="atomic"></a>
 ## 单核 A
@@ -59,7 +71,7 @@ make -C npc/ooo -j2 DIV=compact ppa
 [原子单元](rtl/ooo_atomic.sv)只在 ROB 队首获得执行权。访存期间指令和操作数留在原槽位。所有 aq/rl 组合在本单 hart、无其他 RAM 写入者的环境里都按序访问。无 AXI 原子事务。增加第二个写入者或开放设备访问前须重新确定互斥和排序。
 
 - [可写域](rtl/ooo_ram_map.sv)与缓存桥共用。A 指令直接使用 rs1 的完整 64 位地址，仅允许自然对齐的 PSRAM、SRAM。非法编码先报 2，错位报 4/6，越界或禁区报 5/7，斜线前为 LR，后为 SC 或 AMO。普通 Flash 读保持。平坦口注入的 AMO 读错也报 7。
-- LR 在读完成后记录地址和宽度。保留跨分支改向，复位、成功的普通写或 AMO、任一次正常结束的 SC 都会清除。SC 先检查地址权限，保留失配时返回 1 且没有数据事务，匹配时等写完成再返回 0。
+- LR 在读完成后记录地址和宽度。保留跨分支改向，复位、成功的普通写或 AMO、正常结束的 SC、陷入或成功的 xRET 都会清除。SC 先检查地址权限，保留失配时返回 1 且没有数据事务，匹配时等写完成再返回 0。
 - AMO 读完锁存旧值，写完成后只退休一次。W 形式用低 32 位计算，读出的旧值符号扩展到 64 位，写掩码保留相邻字。rd=x0 仍执行访存。
 
 ### 运行及判据
@@ -82,11 +94,11 @@ make -C npc/ooo -j2 DIV=compact ppa
 | 0x80000000–0x803fffff | PSRAM 可缓存读写 |
 | 0x0f000000–0x0f001fff | SRAM 直通读写 |
 
-在截为 32 位前检查完整地址。数据越界读写分别报告 5、7。原缓存没有给 CPU 返回 AXI 错误的端口，脏行写回也可晚于 store 退休。总线应答错误、超时和越界事务均使验证失败。未启用 SDRAM、MROM、CLINT 或其他设备。
+在截为 32 位前检查完整地址。数据越界读写分别报告 5、7。原缓存没有给 CPU 返回 AXI 错误的端口，脏行写回也可晚于 store 退休。总线应答错误、超时和越界事务均使验证失败。未开放 SDRAM、MROM、CLINT 寄存器或其他设备的地址访问。
 
 ### 验证边界
 
-- [Makefile](Makefile) 在构建目录生成两份原顶层。两份都在 CPU 和 I-cache 间对零 PC 同步拉低 ready 与 valid，防止旧核 EBREAK 提前跳到初始 mtvec 占住共享读通道。[p2_top](system/p2_top.sv) 断言只有原核发出有效断点才允许出现该请求。新核版本仅另换 CPU 实例类型。保留缓存、SRAM 阵列、仲裁、总线转换与主口，原工程选源和整机顶层不变。
+- [Makefile](Makefile) 在构建目录生成两份原顶层。两份都在 CPU 和 I-cache 间对零 PC 同步拉低 ready 与 valid，防止旧核 EBREAK 提前跳到初始 mtvec 占住共享读通道。[p2_top](system/p2_top.sv) 断言只有原核发出有效断点才允许出现该请求。新核版本另换 CPU 实例类型，并提供仅用于对照无设备 REF 的 MTIP 开关。保留缓存、SRAM 阵列、仲裁、总线转换与主口，原工程选源和整机顶层不变。
 - [AXI 存储模型](system/axi.h) 按实际握手更新字节，读写方向各一笔，先收 AW 再收 W。模拟自然对齐单拍与 INCR 突发，分别测试零延迟和各通道插 3 拍。每个用例从全零 RAM 和同一 Flash 镜像开始。此模型未模拟实际 SoC 外设和芯片时序。
 - [采样器](system/tb_system.cpp) 在上升沿前记录 `cycle kind pc insn rd data addr mask cause`，除种类外均为十六进制。R 为正常退休，T 为独立陷入，L/S 为缓存接受的读写。L/S 按字节地址右对齐，L 的数据通过退休写回核对。另存 `.bus` 记录 AXI 五通道握手，物理回写和指令 store 分开核验。定向测试的物理检查按实际程序预期的直通写入与脏行驱逐顺序执行。
 - [oracle.py](system/oracle.py) 复用 [NEMU 隔离构建](../../nemu/tests/m1_p9_ref.py) 的 riscv64-ref_defconfig 和无设备共享库，每次对拍启用新进程，按既有 init(0)、33 个 64 位字的 PC/GPR 接口逐条执行。按程序序关联数据事件，不按周期或相同 PC 合并。EBREAK 只核 PC、编码和两核 cause 3，终止时检查实际写入签名，不调用 REF 的退出路径。原整机退出约定不变。

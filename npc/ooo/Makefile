@@ -12,7 +12,7 @@ OUT := $(BUILD)/$(DIV)
 export CCACHE_DISABLE := 1
 LEGACY := $(BUILD)/legacy_mdu.v
 RTL := rtl/ooo_core.sv rtl/ooo_execute.sv rtl/ooo_mdu.sv rtl/ooo_div.sv \
-       rtl/ooo_atomic.sv rtl/ooo_ram_map.sv $(LEGACY)
+       rtl/ooo_atomic.sv rtl/ooo_ram_map.sv rtl/ooo_priv.sv $(LEGACY)
 TESTS := shift_fwd bug3_div lduse_fwd
 IMAGES := $(addprefix $(BUILD)/img/,$(addsuffix .bin,$(TESTS)))
 CROSS := riscv64-linux-gnu-
@@ -50,7 +50,7 @@ unit: $(RTL) sim/exec_vectors.py sim/exec_tb.sv
 
 test4 test8: test%: $(RTL) $(IMAGES) sim/tb.cpp sim/reference.h ../verif/tb_signatures.h
 	@mkdir -p $(OUT)
-	verilator $(VFLAGS) -GROB_DEPTH=$* --cc --exe --build -j $(JOBS) --Mdir $(OUT)/obj$* \
+	verilator $(VFLAGS) -GROB_DEPTH=$* -GPRIVILEGED=0 --cc --exe --build -j $(JOBS) --Mdir $(OUT)/obj$* \
 	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -DROB_DEPTH=$*" $(RTL) $(abspath sim/tb.cpp)
 	@log=$(OUT)/test$*.log; rc=0; \
 	  $(OUT)/obj$*/Vooo_core $(BUILD)/img > $$log 2>&1 || rc=$$?; \
@@ -73,10 +73,34 @@ P2_IMAGES := $(IMAGES) $(BUILD)/img/cache_data.bin $(BUILD)/img/cache_probe.bin
 .PHONY: system atomic atomic-unit old-model ooo-model cache-unit axi-unit
 ISA := ../../am-kernels/tests/riscv-tests/isa
 UA := lrsc $(foreach op,add and max maxu min minu or swap xor,amo$(op)_w amo$(op)_d)
-atomic: atomic-unit $(BUILD)/img/atomic_probe.bin $(BUILD)/img/atomic_jobs.bin \
+atomic priv: atomic-unit $(BUILD)/img/atomic_probe.bin $(BUILD)/img/atomic_jobs.bin \
         $(addprefix $(BUILD)/img/ua_,$(addsuffix .bin,$(UA)))
-system atomic: cache-unit axi-unit old-model ooo-model $(P2_IMAGES)
-	python3 -B system/run.py --build $(BUILD) $(if $(filter atomic,$@),--atomic)
+system atomic priv: cache-unit axi-unit old-model ooo-model $(P2_IMAGES)
+	python3 -B system/run.py --build $(BUILD) $(if $(filter-out system,$@),--$@)
+
+.PHONY: priv priv-unit
+PRIV_CC := $(CROSS)gcc -march=rv64ima_zicsr_zifencei -mabi=lp64 -fno-pic -mno-relax \
+           -nostdlib -static -Wl,--build-id=none,-Ttext=0x30000000,-Tdata=0x0f000000
+PRIV_TESTS := m1_p5_priv m1_p5_tvm_tsr m1_p6_atomic priv_faults
+priv: priv-unit $(addprefix $(BUILD)/img/,$(addsuffix .bin,$(PRIV_TESTS)))
+$(BUILD)/img/priv_faults.bin: system/priv_faults.S Makefile
+	@mkdir -p $(@D)
+	$(PRIV_CC) -o $@.elf $<
+	$(CROSS)objcopy -O binary -j .text $@.elf $@
+$(BUILD)/img/m1_%.bin: ../../nemu/tests/m1_%.S Makefile
+	@mkdir -p $(@D)
+	$(PRIV_CC) -o $@.elf $<
+	$(CROSS)objcopy -O binary -j .data $@.elf $@.data
+	python3 -c 'import sys; sys.exit(any(open(sys.argv[1],"rb").read()))' $@.data
+	$(CROSS)objcopy -O binary -j .text $@.elf $@
+
+priv-unit: $(RTL) sim/priv_irq.S sim/priv_irq_tb.sv
+	@mkdir -p $(BUILD)/priv
+	$(PRIV_CC) -o $(BUILD)/priv/priv_irq.elf sim/priv_irq.S
+	$(CROSS)objcopy -O binary -j .text $(BUILD)/priv/priv_irq.elf $(BUILD)/priv/priv_irq.bin
+	cd $(BUILD)/priv && od -An -v -tx4 -w4 --endian=little priv_irq.bin >priv_irq.hex
+	iverilog -g2012 -s priv_irq_tb -o $(BUILD)/priv/irq_tb sim/priv_irq_tb.sv $(RTL)
+	cd $(BUILD)/priv && vvp irq_tb
 
 atomic-unit: $(RTL) sim/atomic_tb.sv
 	@mkdir -p $(BUILD)/p3
@@ -107,8 +131,13 @@ $(P2)/old_soc.v: $(SOC) Makefile
 	awk '/\.I_pc_ready\(cpu_pc_ready\)/{a++; print "        .I_pc_ready(cpu_pc_ready && cpu_pc != 0),"; next} \
 	     /\.I_cpu_pc_valid\(cpu_pc_valid\)/{b++; print "        .I_cpu_pc_valid(cpu_pc_valid && cpu_pc != 0),"; next} \
 	     {print} END{exit a!=1 || b!=1}' $< > $@
+# The original CLINT resets mtimecmp to zero. Allow the verification shell
+# to disconnect its asserted line only for comparisons to the device-free REF.
 $(P2)/ooo_soc.v: $(P2)/old_soc.v
-	awk '/^[[:space:]]*ysyx_22040750_cpu_core cpu_core_e\(/{n++; sub(/ysyx_22040750_cpu_core/, "ooo_cache_core")} {print} END{exit n!=1}' $< > $@
+	awk '/^module ysyx_22040750\(/{a++; print; print "    input wire test_clint,"; next} \
+	     /^[[:space:]]*ysyx_22040750_cpu_core cpu_core_e\(/{n++; sub(/ysyx_22040750_cpu_core/, "ooo_cache_core")} \
+	     /\.I_mtip\(cpu_mtip\)/{b++; sub(/cpu_mtip/, "cpu_mtip \\&\\& test_clint")} \
+	     {print} END{exit a!=1 || b!=1 || n!=1}' $< > $@
 
 old-model: $(P2)/old_soc.v
 old-model: SOURCES := $(P2)/old_soc.v

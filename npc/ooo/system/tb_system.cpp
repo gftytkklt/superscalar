@@ -12,7 +12,7 @@ extern "C" void set_wb_pc_ptr(const svOpenArrayHandle) {}
 extern "C" void set_wb_inst_ptr(const svOpenArrayHandle) {}
 extern "C" void sim_end() {} // Observe the terminal WB event directly.
 
-static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace, bool responses) {
+static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace, bool responses, bool priv) {
     if ((d.load_req && d.store_req) || (d.retire && d.trap))
         throw std::runtime_error("conflicting events");
     trace << std::hex;
@@ -34,14 +34,22 @@ static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace, bool 
         trace << cycle << " l 0 0 0 " << d.load_data << " 0 0 0\n";
     if (responses && d.store_done)
         trace << cycle << " s 0 0 0 0 0 0 0\n";
-    if (d.retire)
+    if (d.retire) {
         trace << cycle << " R " << d.pc << ' ' << d.insn << ' ' << unsigned(d.rd)
-              << ' ' << (d.rd ? d.result : 0) << " 0 0 0\n";
-    if (d.trap)
-        trace << cycle << " T " << d.pc << ' ' << d.insn << " 0 0 0 0 " << d.cause << '\n';
+              << ' ' << (d.rd ? d.result : 0) << " 0 0 0";
+        if (priv) trace << ' ' << unsigned(d.priv_mode) << " 0 0";
+        trace << '\n';
+    }
+    if (d.trap) {
+        trace << cycle << " T " << d.pc << ' ' << d.insn << " 0 "
+              << (priv ? d.tval : 0) << " 0 0 " << d.cause;
+        if (priv) trace << ' ' << unsigned(d.priv_mode) << ' ' << unsigned(d.to_s)
+                        << ' ' << d.trap_target;
+        trace << '\n';
+    }
 }
 
-static void run(char **argv) {
+static void run(char **argv, bool clint) {
     std::ifstream image(argv[1], std::ios::binary);
     if (!image) throw std::runtime_error("cannot open image");
     std::vector<uint8_t> rom(std::istreambuf_iterator<char>{image}, {});
@@ -52,7 +60,9 @@ static void run(char **argv) {
     const std::string name = argv[6];
     const bool ua = name.rfind("ua_", 0) == 0;
     const bool atomic = ua || name == "atomic_probe" || name == "atomic_jobs";
+    const bool priv = name.rfind("m1_", 0) == 0 || name == "priv_faults";
     Vp2_top d;
+    d.test_clint = clint;
     for (uint64_t cycle = 0; cycle < 100000; ++cycle) {
         d.clock = 0;
         d.reset = cycle < 10;
@@ -60,8 +70,10 @@ static void run(char **argv) {
         d.eval();
         if (!d.reset) {
             ram.sample(d, cycle);
-            observe(d, cycle, trace, atomic);
-            if (d.trap) {
+            observe(d, cycle, trace, atomic || priv, priv);
+            // The directed faults image also handles a real guest EBREAK.
+            const bool exit_pc = name != "priv_faults" || d.pc == 0x30000600;
+            if (d.trap && (!priv || (d.cause == 3 && exit_pc))) {
                 const auto cause = d.cause;
                 if (ram.write_pending() || d.io_master_awvalid || d.io_master_wvalid)
                     throw std::runtime_error("trap with pending AXI write");
@@ -84,7 +96,7 @@ static void run(char **argv) {
                     for (unsigned i = 0; i < 8; ++i)
                         if (ram.byte(signature + i) != uint8_t(expected >> (8 * i)))
                             throw std::runtime_error("atomic SRAM signature");
-                } else if (name != "exception" && !ram.signature_ok(name)) {
+                } else if (!priv && name != "exception" && !ram.signature_ok(name)) {
                     throw std::runtime_error("missing or incorrect signature");
                 }
                 std::cout << "[PASS] model " << (d.is_ooo ? "ooo" : "old")
@@ -101,8 +113,9 @@ static void run(char **argv) {
 
 int main(int argc, char **argv) {
     try {
-        if (argc != 7) throw std::runtime_error("expected image trace bus delay fault name");
-        run(argv);
+        if (argc != 7 && !(argc == 8 && std::string(argv[7]) == "--no-clint"))
+            throw std::runtime_error("expected image trace bus delay fault name [--no-clint]");
+        run(argv, argc == 7);
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "[FAIL] " << e.what() << '\n';

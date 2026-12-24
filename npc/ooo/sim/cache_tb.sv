@@ -10,7 +10,7 @@ module cache_tb;
     wire pc_valid, rd, wr;
     wire [63:0] wdata;
     wire [7:0] wmask, rmask;
-    ooo_cache_core #(.ROB_DEPTH(2)) dut (
+    ooo_cache_core #(.ROB_DEPTH(2), .PRIVILEGED(0)) dut (
         .I_sys_clk(clk), .I_rst(rst), .I_mtip(1'b0),
         .I_inst(inst), .I_inst_valid(inst_valid), .I_pc_ready(pc_ready),
         .O_pc(pc), .O_pc_valid(pc_valid), .I_mem_ready(mem_ready),

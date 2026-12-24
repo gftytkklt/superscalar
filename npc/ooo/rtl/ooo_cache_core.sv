@@ -1,7 +1,8 @@
 // Drop-in CPU-side adapter for ysyx_22040750_cache. Each port accepts one
 // request at a time. The cache retains responsibility for all AXI traffic.
 module ooo_cache_core #(
-    parameter integer ROB_DEPTH = 8
+    parameter integer ROB_DEPTH = 8,
+    parameter integer PRIVILEGED = 1
 ) (
     input  wire        I_sys_clk, I_rst, I_mtip,
     input  wire [31:0] I_inst,
@@ -16,8 +17,7 @@ module ooo_cache_core #(
     output wire [7:0]  O_mem_wr_strb, O_mem_rd_strb,
     output wire        O_inst_fencei, O_mem_fencei
 );
-    // The integer prototype has no interrupts or FENCE.I yet. I_mtip is
-    // present only to keep the legacy integration interface unchanged.
+    // No writable executable pages in the current Flash-only frontend.
     assign O_inst_fencei = 1'b0;
     assign O_mem_fencei = 1'b0;
 
@@ -26,15 +26,16 @@ module ooo_cache_core #(
     wire imem_valid, imem_ready, imem_flush, imem_error;
     wire dmem_valid, dmem_ready, dmem_write, dmem_error;
     wire [1:0] dmem_size;
-    ooo_core #(.ROB_DEPTH(ROB_DEPTH)) core (
-        .clk(I_sys_clk), .rst(I_rst),
+    ooo_core #(.ROB_DEPTH(ROB_DEPTH), .PRIVILEGED(PRIVILEGED)) core (
+        .clk(I_sys_clk), .rst(I_rst), .mtip(I_mtip),
         .imem_addr(imem_addr), .imem_ready(imem_ready), .imem_flush(imem_flush),
         .imem_valid(imem_valid), .imem_error(imem_error), .imem_data(imem_data),
         .dmem_valid(dmem_valid), .dmem_write(dmem_write), .dmem_size(dmem_size),
         .dmem_addr(dmem_addr), .dmem_wdata(dmem_wdata), .dmem_ready(dmem_ready),
         .dmem_error(dmem_error), .dmem_rdata(dmem_rdata),
         .retire_valid(), .retire_pc(), .retire_data(), .retire_insn(), .retire_rd(),
-        .trap_valid(), .trap_cause(), .trap_pc(),
+        .trap_valid(), .trap_cause(), .trap_pc(), .trap_tval(), .trap_target(),
+        .trap_irq(), .trap_to_s(), .priv_mode(),
 `ifdef VERILATOR
         .kill_mdu(),
 `endif
