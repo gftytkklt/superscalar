@@ -13,7 +13,7 @@ module ooo_priv (
     output wire [3:0]  sys_cause,
     output wire        xret,
     output wire [63:0] return_pc,
-    output wire        vm_sync, translate_i, translate_d, data_user, sum, mxr,
+    output wire        vm_sync, translate_i, translate_d, data_user, data_machine, sum, mxr,
     output wire [43:0] root_ppn,
     output wire        irq_pending,
     output wire [3:0]  irq_code,
@@ -32,6 +32,7 @@ module ooo_priv (
     assign translate_i = satp[63] && mode != M;
     assign translate_d = satp[63] && data_mode != M;
     assign data_user = data_mode == U;
+    assign data_machine = data_mode == M;
     assign sum = mstatus[18];
     assign mxr = mstatus[19];
     assign root_ppn = satp[43:0];

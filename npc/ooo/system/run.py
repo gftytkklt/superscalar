@@ -87,7 +87,7 @@ class Suite:
         self.inputs.update(ref=ref / "ref.so", config=ref / "ref.config")
         self.hashes = {key: sha(path) for key, path in self.inputs.items()}
         require(self.hashes["old"] != self.hashes["ooo"], "identical model binaries")
-        paths = [Path("Makefile"), Path("../vsrc/ysyx_22040750.v"), Path("../verif/tb_signatures.h"),
+        paths = [Path("Makefile"), Path("platform/uart.h"), Path("../vsrc/ysyx_22040750.v"), Path("../verif/tb_signatures.h"),
                  Path("sim/cache_tb.sv"), build / "p2/old_soc.v", build / "p2/ooo_soc.v",
                  NEMU / "tests/m1_p9_ref.py", NEMU / "configs/riscv64-ref_defconfig",
                  NEMU / "src/cpu/difftest/ref.c", *Path("rtl").glob("*.sv"), *Path("system").glob("*.*"),

@@ -11,7 +11,7 @@ module sv39_ptw_tb;
     wire busy, finished, request, write;
     integer leaks = 0;
     ooo_sv39 dut (.root_ppn(44'h80000), .atomic(sc), .user_mode(1'b0),
-                  .sum(1'b0), .mxr(1'b0), .*);
+                  .sum(1'b0), .mxr(1'b0), .access_size(2'd3), .*);
 
     task tick;
         begin

@@ -2,6 +2,10 @@
 
 [整体计划及人工节点](../../../docs/ooo/README.md#ooo-p3) · [P2 证据](../ooo-p2/evidence/README.md) · [验证建议](../system_review_20261212/validation/README.md#events)
 
+## 2026-12-24 单 hart 平台与固件
+
+[第四单元的外设、取指同步及 OpenSBI 交接](platform/README.md) · [命令、轨迹与指纹](platform/evidence/README.md)。Sv39 经用户确认，已提交至 `ooo@05c19be`。
+
 ## 2026-12-24 Sv39 地址翻译
 
 [第三单元的程序、异常与翻译同步](sv39/README.md) · [命令、轨迹与指纹](sv39/evidence/README.md)。特权与陷入经用户确认，已提交至 `ooo@a772c82`。

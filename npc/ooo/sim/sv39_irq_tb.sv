@@ -25,6 +25,7 @@ module sv39_irq_tb;
                              dmem_addr == LEAF0 ? pte0 :
                              dmem_addr == LEAF1 ? pte1 : value;
     ooo_core #(.ROB_DEPTH(4), .PRIVILEGED(1)) dut (
+        .fence_ready(1'b1), .fence_req(), .dmem_machine(),
         .imem_valid(1'b1), .imem_error(1'b0), .imem_data(rom[imem_addr[8:2]]),
         .dmem_error(1'b0), .*
     );

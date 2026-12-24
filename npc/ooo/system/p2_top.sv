@@ -23,6 +23,10 @@ module p2_top (
     output wire [4:0] rd,
     output wire [7:0] mask,
     output wire is_ooo, to_s, ptw,
+`ifdef OOO_PLATFORM
+    output wire [63:0] arg0, arg1, satp, mtime, mtimecmp,
+    output wire fence_start, fence_done, mtip,
+`endif
     output wire [1:0] priv_mode,
     output wire [63:0] trap_target, tval
 );
@@ -48,6 +52,21 @@ module p2_top (
     assign load_done = dut.mem_rvalid;
     assign store_done = dut.mem_bvalid;
     assign load_data = dut.mem_rdata >> {dut.mem_addr[2:0], 3'b0};
+`ifdef OOO_PLATFORM
+    assign arg0 = dut.cpu_core_e.core.written[10] ? dut.cpu_core_e.core.gpr[10] : 0;
+    assign arg1 = dut.cpu_core_e.core.written[11] ? dut.cpu_core_e.core.gpr[11] : 0;
+    assign satp = dut.cpu_core_e.core.with_priv.priv.satp;
+    assign mtime = dut.clint_e.mtime;
+    assign mtimecmp = dut.clint_e.mtimecmp;
+    assign mtip = dut.cpu_mtip;
+    assign fence_start = dut.inst_fencei;
+    assign fence_done = dut.cpu_core_e.fence_ready;
+    always @(posedge clock) if (!reset) begin
+        assert (dut.cpu_core_e.core.with_priv.priv.cycles == mtime);
+        assert (dut.mem_fencei == fence_start);
+        assert (!fence_start || !(dut.cpu_pc_valid || load_req || store_req));
+    end
+`endif
 `ifdef P2_OOO
     assign is_ooo = 1;
     assign ptw = dut.cpu_core_e.core.walk_request;
@@ -84,7 +103,10 @@ module p2_top (
 `endif
     always @(posedge clock) begin
         if (!reset && dut.cpu_pc_valid && dut.cpu_pc[31:24] != 8'h30) begin
-`ifdef P2_OOO
+`ifdef OOO_PLATFORM
+            if (dut.cpu_pc[31:27] != 5'h10)
+                $fatal(1, "platform fetch outside Flash and RAM");
+`elsif P2_OOO
             $fatal(1, "new core requested non-Flash instruction");
 `else
             if (dut.cpu_pc != 0 || !(breakpoint_issue || breakpoint_pending))

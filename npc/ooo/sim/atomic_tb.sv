@@ -20,6 +20,7 @@ module atomic_tb;
     // A stalled reader and the subsequent writer must ignore unrelated data.
     wire [63:0] dmem_rdata = dmem_ready && !dmem_write ? OLD : ~OLD;
     ooo_core #(.ROB_DEPTH(4), .PRIVILEGED(0)) dut (
+        .fence_ready(1'b1), .fence_req(), .dmem_machine(),
         .mtip(1'b0), .trap_irq(), .trap_to_s(), .trap_tval(), .trap_target(), .priv_mode(),
         .imem_valid(1'b1), .imem_error(1'b0), .imem_data(rom[imem_addr[4:2]]), .*
     );

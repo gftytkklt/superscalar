@@ -1,7 +1,9 @@
 // Single hart, no other RAM writers. The head slot owns the data port and
 // keeps both operands stable through completion, including both AMO phases.
 // All aq/rl encodings use the same serialized path in this memory-only domain.
-module ooo_atomic (
+module ooo_atomic #(
+    parameter integer PLATFORM = 0
+) (
     input  wire        clk, rst, active, store_done,
     input  wire [31:0] insn,
     input  wire [63:0] addr, rhs, rdata,
@@ -23,7 +25,9 @@ module ooo_atomic (
     wire illegal = !valid_op || !(word_op || insn[14:12] == 3'b011);
     wire misaligned = word_op ? |addr[1:0] : |addr[2:0];
     wire ram;
-    ooo_ram_map region (.addr(addr), .allowed(ram), .flash());
+    ooo_ram_map #(.PLATFORM(PLATFORM)) region (
+        .addr(addr), .allowed(ram), .flash(), .executable(), .uart()
+    );
 
     reg reserved, reserved_word, write_phase;
     reg [63:0] reserved_addr, old_value;

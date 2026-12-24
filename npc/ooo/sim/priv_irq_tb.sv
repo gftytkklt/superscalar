@@ -16,6 +16,7 @@ module priv_irq_tb;
     wire trap_valid, trap_irq, trap_to_s;
     wire dmem_ready = stalled == 3;
     ooo_core #(.ROB_DEPTH(4), .PRIVILEGED(1)) dut (
+        .fence_ready(1'b1), .fence_req(), .dmem_machine(),
         .imem_valid(1'b1), .imem_error(1'b0), .imem_data(rom[imem_addr[9:2]]),
         .dmem_rdata(ram_value), .dmem_error(1'b0), .*
     );

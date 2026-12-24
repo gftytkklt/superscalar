@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tb_signatures.h"
+#include "../platform/uart.h"
 #include <algorithm>
 #include <cstdint>
 #include <ostream>
@@ -12,6 +13,9 @@
 // All addresses are physical byte addresses. Narrow data stays in its AXI lanes.
 class AxiRam {
     static constexpr uint32_t SRAM = 8u << 10, PSRAM = 4u << 20, FLASH = 16u << 20;
+    static constexpr uint32_t UART = 0x10000000u, BASE = 0x80000000u;
+    Uart *const uart;
+    const uint32_t capacity;
     std::vector<uint8_t> ram;
     Signature signature;
     const unsigned delay;
@@ -19,10 +23,11 @@ class AxiRam {
     std::ostream &bus;
 
     // Lay out SRAM first so Signature::check sees the same bytes as the bus.
-    static unsigned offset(uint32_t addr, bool write = false) {
+    bool serial(uint32_t addr) const { return uart && addr - UART < 8; }
+    unsigned offset(uint32_t addr, bool write = false) const {
         if (addr - Signature::base < SRAM) return addr - Signature::base;
-        if (addr - 0x80000000u < PSRAM) return SRAM + (addr - 0x80000000u);
-        if (!write && addr - 0x30000000u < FLASH) return SRAM + PSRAM + (addr - 0x30000000u);
+        if (addr - BASE < capacity) return SRAM + (addr - BASE);
+        if (!write && addr - 0x30000000u < FLASH) return SRAM + capacity + (addr - 0x30000000u);
         throw std::runtime_error(std::string(write ? "AXI invalid write " : "AXI invalid read ")
                                  + std::to_string(addr));
     }
@@ -50,6 +55,10 @@ class AxiRam {
         unsigned span = (a.len + 1) * a.bytes();
         if ((a.addr & 4095u) + span > 4096)
             throw std::runtime_error("AXI burst crosses 4 KiB");
+        if (serial(a.addr)) {
+            if (span != 1) throw std::runtime_error("AXI UART requires a single byte");
+            return;
+        }
         offset(a.addr, store);
         offset(a.addr + span - 1, store);
     }
@@ -58,21 +67,33 @@ class AxiRam {
     // write to the same location cannot change a stalled R response.
     void read_beat() {
         rdata = 0;
+        if (serial(r.addr)) {
+            if (!bad_r && !timeout)
+                rdata = uint64_t(uart->begin_read(r.addr - UART)) << (8 * (r.addr & 7));
+            return;
+        }
         for (unsigned i = 0; i < r.bytes(); ++i)
             rdata |= uint64_t(byte(r.addr + i)) << (8 * ((r.addr & 7) + i));
     }
 
 public:
     AxiRam(const std::vector<uint8_t> &image, unsigned cycles,
-           const std::string &fault, std::ostream &log)
-        : ram(SRAM + PSRAM + FLASH), delay(cycles), timeout(fault == "timeout"),
+           const std::string &fault, std::ostream &log, Uart *port = nullptr)
+        : uart(port), capacity(port ? 128u << 20 : PSRAM),
+          ram(SRAM + capacity + FLASH), delay(cycles), timeout(fault == "timeout"),
           bad_r(fault == "rresp"), bad_b(fault == "bresp"), bus(log),
           r_wait(delay), w_wait(delay) {
         if (fault != "none" && !timeout && !bad_r && !bad_b)
             throw std::runtime_error("unknown AXI fault " + fault);
         if (image.empty() || image.size() > FLASH)
             throw std::runtime_error("AXI invalid flash image size");
-        std::copy(image.begin(), image.end(), ram.begin() + SRAM + PSRAM);
+        std::copy(image.begin(), image.end(), ram.begin() + SRAM + capacity);
+    }
+
+    void preload(uint64_t addr, const std::vector<uint8_t> &data) {
+        if (addr - BASE >= capacity || data.size() > capacity - (addr - BASE))
+            throw std::runtime_error("AXI preload outside main RAM");
+        std::copy(data.begin(), data.end(), ram.begin() + SRAM + (addr - BASE));
     }
 
     bool write_pending() const { return writing || responding; }
@@ -116,7 +137,11 @@ public:
                 throw std::runtime_error("AXI WLAST mismatch");
             unsigned lanes = ((1u << w.bytes()) - 1) << (w.addr & 7);
             if (strb & ~lanes) throw std::runtime_error("AXI WSTRB outside transfer");
-            if (!bad_b) {
+            if (serial(w.addr)) {
+                if (strb != lanes) throw std::runtime_error("AXI UART missing WSTRB");
+                if (!bad_b && !timeout)
+                    uart->write(w.addr - UART, d.io_master_wdata >> (8 * (w.addr & 7)));
+            } else if (!bad_b) {
                 for (unsigned i = 0; i < 8; ++i) if (strb & (1u << i)) {
                     uint32_t addr = (w.addr & ~7u) + i;
                     ram[offset(addr, true)] = d.io_master_wdata >> (8 * i);
@@ -151,6 +176,7 @@ public:
                 << " 0x" << std::hex << rdata << std::dec << ' ' << unsigned(d.io_master_rlast)
                 << ' ' << unsigned(d.io_master_rresp) << '\n';
             if (d.io_master_rresp) throw std::runtime_error("AXI RRESP");
+            if (serial(r.addr)) uart->finish_read();
             if (r.len) {
                 r.advance();
                 read_beat();

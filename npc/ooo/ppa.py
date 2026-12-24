@@ -22,12 +22,12 @@ IEDA = FLOW / "bin/iEDA"
 MHZ = 500
 
 
-def synth_script(sources, depth, divider):
+def synth_script(sources, depth, divider, platform):
     # The system Yosys 0.33 lacks the clockgate pass used by yosys-sta.
     flags = "-DOOO_LEGACY_DIV" if divider == "legacy" else ""
     reads = "\n".join(f'read_verilog -sv {flags} "{src}"' for src in sources)
     return f"""{reads}
-hierarchy -check -top ooo_core -chparam ROB_DEPTH {depth}
+hierarchy -check -top ooo_core -chparam ROB_DEPTH {depth} -chparam PLATFORM {int(platform)}
 synth -top ooo_core -flatten -noabc
 check -assert
 dfflibmap -liberty "{LIB}"
@@ -95,6 +95,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--depth", type=int, choices=(4, 8), required=True)
     parser.add_argument("--divider", choices=("legacy", "compact"), required=True)
+    parser.add_argument("--platform", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("sources", nargs="+", type=Path)
     args = parser.parse_args()
@@ -104,7 +105,7 @@ def main():
     run = Path(tempfile.mkdtemp(dir=args.out.resolve(), prefix="run-"))
     print(f"ROB {args.depth} reports: {run}", flush=True)
     sources = [src.resolve(strict=True) for src in args.sources]
-    (run / "synth.ys").write_text(synth_script(sources, args.depth, args.divider))
+    (run / "synth.ys").write_text(synth_script(sources, args.depth, args.divider, args.platform))
     (run / "abc.sdc").write_text("set_driving_cell BUF_X8\nset_load 1.6\n")
     inputs = [*sources, LIB, STA, SDC, IEDA, FLOW / "scripts/common.tcl",
               FLOW / "scripts/pdk/nangate45.tcl", Path(__file__).resolve(),
@@ -126,7 +127,7 @@ def main():
 
     if identify() != hashes:
         raise RuntimeError("Synthesis or STA inputs changed during the run")
-    summary = {"rob_depth": args.depth, "divider": args.divider,
+    summary = {"rob_depth": args.depth, "divider": args.divider, "platform": args.platform,
                "clock_MHz": MHZ, **metrics(run)}
     print(json.dumps(summary, allow_nan=False))
     summary["sha256"] = hashes

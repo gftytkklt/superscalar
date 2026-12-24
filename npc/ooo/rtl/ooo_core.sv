@@ -3,13 +3,16 @@
 module ooo_core #(
     parameter integer ROB_DEPTH = 8,  // power of two, evaluated at 4 and 8
     parameter integer PRIVILEGED = 1, // 0 keeps the original halt-on-trap harness
-    parameter [63:0] RESET_PC = 64'h3000_0000
+    parameter [63:0] RESET_PC = 64'h3000_0000,
+    parameter integer PLATFORM = 0
 ) (
     input  wire        clk, rst, mtip,
     output wire [63:0] imem_addr,
     output wire        imem_ready, imem_flush,
     input  wire        imem_valid, imem_error,
     input  wire [31:0] imem_data,
+    output wire        fence_req, dmem_machine,
+    input  wire        fence_ready,
 
     output wire        dmem_valid, dmem_write,
     output wire [1:0]  dmem_size,
@@ -96,7 +99,7 @@ module ooo_core #(
     // With translation enabled only fetch into an empty ROB. This prevents
     // speculative walks across a change of context and leaves the D port
     // exclusively owned by either the walker or an irrevocable instruction.
-    wire stop_fetch = rst || flush || halted || fetch_faulted;
+    wire stop_fetch = rst || flush || halted || fetch_faulted || fence_req;
     wire walk_fetch = translate_i && !live[head];
     wire fetch_failed = walk_fetch && walk_finished && |walk_cause;
     assign imem_addr = translate_i ? walk_pa : fetch_pc;
@@ -111,6 +114,7 @@ module ooo_core #(
     wire reg_op = op == OP || op == OP_W;
     wire immediate = op == OP_IMM || op == OP_IMM_W;
     wire memory = op == LOAD || op == STORE || op == ATOMIC;
+    wire fence_i = PLATFORM != 0 && op == 7'h0f && imem_data[14:12] == 1;
     wire system_op = PRIVILEGED != 0 && op == SYSTEM;
     wire csr = system_op && |imem_data[13:12];
     wire use1 = reg_op || immediate || memory || op == BRANCH || op == JALR ||
@@ -173,11 +177,13 @@ module ooo_core #(
             .trap_to_s(trap_to_s), .mode(priv_mode), .result(sys_result),
             .sys_fault(sys_fault), .sys_cause(sys_cause), .xret(xret), .return_pc(return_pc),
             .vm_sync(vm_sync), .translate_i(translate_i), .translate_d(translate_d),
+            .data_machine(dmem_machine),
             .root_ppn(root_ppn), .data_user(data_user), .sum(sum), .mxr(mxr),
             .irq_pending(irq_pending), .irq_code(irq_code)
         );
     end else begin : bare
         assign priv_mode = 2'b11;
+        assign dmem_machine = 1'b1;
         assign {vm_sync, translate_i, translate_d, root_ppn, data_user, sum, mxr} = 0;
         assign {sys_result, return_pc, trap_target} = 0;
         assign {sys_fault, xret, irq_pending, trap_to_s, sys_cause, irq_code} = 0;
@@ -202,8 +208,9 @@ module ooo_core #(
     wire data_go = mem_issue && (!need_walk || (walk_finished && !data_fault));
     wire [63:0] data_addr = translate_d ? {walk_pa[63:12], va[11:0]} : va;
     wire fast_done;
-    ooo_sv39 walker (
+    ooo_sv39 #(.PLATFORM(PLATFORM)) walker (
         .clk(clk), .rst(rst), .root_ppn(root_ppn),
+        .access_size(inst[13:12]),
         .start((walk_fetch && !stop_fetch) || need_walk),
         .consume(flush || (walk_fetch ? dispatch : fast_done)),
         .va(walk_fetch ? fetch_pc : va), .fetch(walk_fetch),
@@ -216,7 +223,7 @@ module ooo_core #(
     );
     // Trap entry and xRET clear the reservation. Ordinary redirects keep it.
     wire clear_lr = trap_valid || (sys_commit && xret);
-    ooo_atomic atomic_unit (
+    ooo_atomic #(.PLATFORM(PLATFORM)) atomic_unit (
         .clk(clk), .rst(rst || clear_lr), .active(data_go && atomic_op),
         .store_done(data_go && !atomic_op && dmem_write && dmem_ready && !dmem_error),
         .insn(inst), .addr(data_addr), .rhs(src2), .rdata(dmem_rdata),
@@ -242,9 +249,14 @@ module ooo_core #(
         endcase
     end
 
-    assign fast_done = data_fault || (atomic_op ? atomic_done :
+    // FENCE.I owns the head until both caches finish. Keep the request
+    // asserted and discard prefetched instructions before refetching PC+4.
+    wire sync_i = PLATFORM != 0 && inst[6:0] == 7'h0f && inst[14:12] == 1;
+    assign fence_req = issue && sync_i && !mdu_busy;
+    assign fast_done = sync_i ? fence_req && fence_ready : data_fault || (atomic_op ? atomic_done :
                        issue && !is_mdu[slot] && (!is_mem[slot] || (data_go && (ex_trap || dmem_ready))));
-    wire exec_fault = data_fault || (sys_issue ? sys_fault : atomic_op ? |atomic_cause : ex_trap || mem_fault);
+    wire exec_fault = !sync_i && (data_fault || (sys_issue ? sys_fault :
+                      atomic_op ? |atomic_cause : ex_trap || mem_fault));
     wire [3:0] exec_cause = data_fault ? walk_cause : sys_issue ? sys_cause : atomic_op ? atomic_cause :
                             mem_fault ? (dmem_write ? 4'd7 : 4'd5) : ex_cause;
     wire [63:0] exec_result = sys_issue ? sys_result : atomic_op ? atomic_result :
@@ -314,7 +326,7 @@ module ooo_core #(
                 rd[tail] <= dest;
                 is_mdu[tail] <= muldiv;
                 is_mem[tail] <= memory;
-                is_control[tail] <= op == BRANCH || op == JAL || op == JALR || system_op;
+                is_control[tail] <= op == BRANCH || op == JAL || op == JALR || system_op || fence_i;
                 tag1[tail] <= latest[rs1];
                 tag2[tail] <= latest[rs2];
                 tagged1[tail] <= use1 && mapped[rs1] && !(retire_valid && latest[rs1] == head);
@@ -335,9 +347,10 @@ module ooo_core #(
                 fault[wb] <= !mdu_done && exec_fault;
                 cause[wb] <= exec_cause;
                 value[wb] <= mdu_done ? mdu_result : exec_result;
-                if (fast_done && !exec_fault && (sys_issue ? (xret || vm_sync) : redirect)) begin
+                if (fast_done && !exec_fault && (sys_issue ? (xret || vm_sync) : redirect || sync_i)) begin
                     redirect_pending <= 1;
-                    redirect_pc <= sys_issue ? (xret ? return_pc : retire_pc + 4) : target;
+                    redirect_pc <= sync_i || (sys_issue && vm_sync) ? retire_pc + 4 :
+                                   sys_issue ? return_pc : target;
                 end
             end
         end
