@@ -1,6 +1,8 @@
 # records/process —— 日志型归档（阶段实施/调试过程/任务提示词）
 
-> **2026-12-24 新核 OOO-P3** · [单核系统验收计划](../../docs/ooo/README.md#ooo-p3) · [单核 A 程序实测](ooo-p3/README.md) · [单核 A 证据](ooo-p3/evidence/README.md) · [特权与陷入](ooo-p3/priv/README.md) · [特权验证证据](ooo-p3/priv/evidence/README.md) · [Sv39 地址翻译](ooo-p3/sv39/README.md) · [翻译证据](ooo-p3/sv39/evidence/README.md) · [平台与 OpenSBI](ooo-p3/platform/README.md) · [平台证据](ooo-p3/platform/evidence/README.md) · [Linux 验证与时基](ooo-p3/linux/README.md) · [Linux 证据](ooo-p3/linux/evidence/README.md)。[P3 总体验收](ooo-p3/README.md#acceptance)通过，待确认与提交。
+> **2026-12-29 新核 OOO-P4** · [计划](../../docs/ooo/README.md#ooo-p4) · [取指限制、PPA 和投机范围评审](ooo-p4/README.md) · [两核与 NEMU 热循环对照](ooo-p4/evidence/README.md)。首个评审单元已获确认，核内优化目标为 500 MHz。
+
+> **2026-12-24 新核 OOO-P3** · [单核系统验收计划](../../docs/ooo/README.md#ooo-p3) · [单核 A 程序实测](ooo-p3/README.md) · [单核 A 证据](ooo-p3/evidence/README.md) · [特权与陷入](ooo-p3/priv/README.md) · [特权验证证据](ooo-p3/priv/evidence/README.md) · [Sv39 地址翻译](ooo-p3/sv39/README.md) · [翻译证据](ooo-p3/sv39/evidence/README.md) · [平台与 OpenSBI](ooo-p3/platform/README.md) · [平台证据](ooo-p3/platform/evidence/README.md) · [Linux 验证与时基](ooo-p3/linux/README.md) · [Linux 证据](ooo-p3/linux/evidence/README.md)。[P3 总体验收](ooo-p3/README.md#acceptance)通过，已[确认并提交 d63346e](ooo-p3/README.md#commit)。
 
 > **2026-12-24 新核 OOO-P2** · [接入契约](../../docs/ooo/README.md#ooo-p2-接入契约) · [三方对拍和缓存验证](ooo-p2/README.md) · [实测摘录与指纹](ooo-p2/evidence/README.md)。原核和默认 NEMU 保持。
 

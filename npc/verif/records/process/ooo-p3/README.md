@@ -2,6 +2,11 @@
 
 [整体计划及人工节点](../../../docs/ooo/README.md#ooo-p3) · [P2 证据](../ooo-p2/evidence/README.md) · [验证建议](../system_review_20261212/validation/README.md#events)
 
+<a id="commit"></a>
+## 2026-12-29 确认与提交补记
+
+用户“提交修改后继续执行P4”确认末单元及下方总体验收。复核[原清单](linux/evidence/README.md#sha-256)的 64 项指纹全部匹配。根仓 `ooo` 从 c648f03 提交至 `d63346e376635444ad3b33b859348704b26fe7f0`，18 改 9 新。提交后工作树干净，未推送。下方 12 月 24 日记录保留当时状态。
+
 <a id="acceptance"></a>
 ## 2026-12-24 阶段总体验收
 

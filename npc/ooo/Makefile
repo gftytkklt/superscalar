@@ -161,6 +161,10 @@ old-model ooo-model: %-model: system/p2_top.sv system/tb_system.cpp system/axi.h
 	  --Mdir $(P2)/$* --timescale 1ns/1ns --no-timing -Wno-fatal -Wno-DECLFILENAME \
 	  -CFLAGS "-std=c++17 -I$(abspath ../verif)" $(SOURCES) system/p2_top.sv $(abspath system/tb_system.cpp)
 
+.PHONY: ipc
+ipc: old-model ooo-model
+	python3 -B system/ipc.py --build $(BUILD)
+
 cache-unit: $(RTL) rtl/ooo_cache_core.sv sim/cache_tb.sv
 	@mkdir -p $(P2)
 	iverilog -g2012 -s cache_tb -o $(P2)/cache_tb sim/cache_tb.sv rtl/ooo_cache_core.sv $(RTL)

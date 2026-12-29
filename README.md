@@ -66,7 +66,7 @@
 - **NEMU** 的 native RV64 单 hart 已有 Linux 首启记录，NPC REF 使用另一套构建配置。当前本地模型需重新配对。
 - **NPC** 为单核单发射顺序五级流水，支持 RV64IM 主路径和部分 M 态功能。A、完整特权与 Sv39 尚未实现，ChipLink 仅有结构记录。阶段 A–K 见 `npc/verif/docs/PROJECT_OVERVIEW.md` §3。
 - [B3、B4、riscv-tests 与验证体系的阶段记录](npc/verif/records/process/project-history/README.md#verification)
-- [新核](npc/ooo/README.md) 已在单 hart、单宽乱序整数原型上接入原缓存，执行 RV64A 汇编和 C 程序并逐条对照 NEMU。独立仿真平台已通过[单 hart Linux 串口交互](npc/verif/records/process/ooo-p3/linux/README.md)，见[验证分工](npc/ooo/README.md#validation)。旧 SoC 仍使用五级核。
+- [新核](npc/ooo/README.md) 已在单 hart、单宽乱序整数原型上接入原缓存，执行 RV64A 汇编和 C 程序并逐条对照 NEMU。独立仿真平台已通过[单 hart Linux 串口交互](npc/verif/records/process/ooo-p3/linux/README.md)，见[验证分工](npc/ooo/README.md#validation)。[双宽改造评审](npc/verif/records/process/ooo-p4/README.md)已测量新核与原五级核的单宽热循环。旧 SoC 仍使用五级核。
 - 🎯 **后续目标**（多核配置仍待评审）
   1. 保留 NEMU native 首启基线，补齐 **NPC 端 Linux 启动**及特权态验证；
   2. **持续对 NPC 架构进行性能分析与优化**（方法底座见

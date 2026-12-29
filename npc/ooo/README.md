@@ -12,6 +12,7 @@
 | 在 npc/ooo 执行 | 程序与模型 | 如何判定 |
 |---|---|---|
 | `make compare` | [原汇编](../verif/tests)中的 shift_fwd、bug3_div、lduse_fwd，另有定向和随机流。两种除法器、两档 ROB。 | [本地顺序模型](sim/reference.h)逐条核对，检查写入签名和错误写回负控。legacy 指除法器选型。 |
+| `make ipc` | [单宽热循环](#ipc)，新核、原五级核和隔离的 NEMU REF。 | 逐条核对退休和终止，核对 Flash 读回、测量窗口和退休间隔。 |
 | `make system` | 上述三例、原 cache_data 和新增 cache_probe，同一镜像分别跑原核与新核。 | [运行器](system/run.py)按程序序对照两核与隔离构建的无设备 NEMU REF，另验签名、总线写回、异常和注错。 |
 | `make sv39` | 包含 system、atomic、priv。复用 rv64ua 的 19 个测试体、NEMU 的三份汇编，另加本地探针。 | 对共同语义逐条对拍。中断时序、页表写回等用定向检查器核对。 |
 | `make platform` | 新核、原缓存与 CLINT、仿真 AXI RAM 和 UART。OpenSBI 进入 S 态探针。 | 核对固件参数、定时器、串口单字节往返、FENCE.I、边界和权限。 |
@@ -43,6 +44,13 @@ make -C npc/ooo -j2 DIV=compact ppa
 - `sv39` 包含 `priv` 的全部检查，再运行[地址翻译检查](#sv39)。`sv39-unit` 单独运行遍历器及中断反压测试。程序、轨迹与输入指纹在 `$(BUILD)/sv39/run-*` 及 `$(BUILD)/img/`。
 - `platform` 单独运行固件、边界和翻译用例，需要 dtc、fdtget 和[本地 P8 固件](../verif/linux/boot/README.md)。用 `FW_DIR` 指定包含原版 fw_jump.bin 和 fw_jump.elf 的目录。输出在 `$(BUILD)/platform/run-*`。仅运行 UART/RAM 单测用 `platform-unit`。
 - `ppa4`、`ppa8` 或 `ppa` 分别在独立目录运行 Yosys、ABC 和工作区的 `yosys-sta`。命令打印当次报告目录，查看 `summary.json`、`stat.txt`、`ooo_core.rpt`、`ooo_core.cap` 和 `ooo_core.pwr`。需要本地 iEDA、Nangate45 典型库和约束脚本。流程退出 0 表示生成并核对了报告，时序余量、功耗假设须另读。
+
+<a id="ipc"></a>
+## 单宽 IPC 基线
+
+在根目录运行 `make -C npc/ooo BUILD=build/p4/baseline ipc`。复用 `system` 的两种缓存模型和隔离 REF。运行目录为 `$(BUILD)/ipc/run-*`。每份镜像包含 67 圈循环，每圈 64 条 ADDI、计数减一和条件回跳。独立组有 16 路交错累加，依赖组逐条使用上一条算术结果。两组均跑 AXI 延迟 0 和 3。
+
+[计量器](system/ipc.py)检查完整程序，再以第 3 圈到第 67 圈首条退休之间的 64 个完整循环计时。窗口内出现 AXI 握手则拒绝该热循环结果。每例保存 `.trace`、`.bus` 和运行日志，四组三方对拍全部通过才写 `summary.json`。周期差包括分支恢复和未退休的拍。当前解析器只接受单退休。[实测和限制](../verif/records/process/ooo-p4/README.md#ipc) · [复核步骤](../verif/records/process/ooo-p4/evidence/README.md)。
 
 ## 数据通路
 
