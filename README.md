@@ -5,7 +5,7 @@
 | 查阅目的 | 入口 |
 |---|---|
 | 处理器、验证与调试 | [NPC 架构](npc/README.md) → [验证环境](npc/verif/README.md) → [项目总览](npc/verif/docs/PROJECT_OVERVIEW.md) |
-| 乱序 CPU 原型 | [目标架构](npc/verif/docs/ooo/README.md) · [单宽 RTL 与复现](npc/ooo/README.md) · [正确性与 PPA 对照](npc/verif/records/process/ooo-p1/README.md) · [裸核对拍](npc/verif/records/process/ooo-p2/README.md) · [单核 A](npc/verif/records/process/ooo-p3/README.md) · [特权与陷入](npc/verif/records/process/ooo-p3/priv/README.md) · [Sv39 地址翻译](npc/verif/records/process/ooo-p3/sv39/README.md) · [单核平台与 OpenSBI](npc/verif/records/process/ooo-p3/platform/README.md) |
+| 乱序 CPU 原型 | [目标架构](npc/verif/docs/ooo/README.md) · [单宽 RTL 与复现](npc/ooo/README.md) · [正确性与 PPA 对照](npc/verif/records/process/ooo-p1/README.md) · [裸核对拍](npc/verif/records/process/ooo-p2/README.md) · [单核 A](npc/verif/records/process/ooo-p3/README.md) · [特权与陷入](npc/verif/records/process/ooo-p3/priv/README.md) · [Sv39 地址翻译](npc/verif/records/process/ooo-p3/sv39/README.md) · [单核平台与 OpenSBI](npc/verif/records/process/ooo-p3/platform/README.md) · [单 hart Linux 验证](npc/verif/records/process/ooo-p3/linux/README.md) |
 | 阶段成果及证据 | [系统修复与审阅](npc/verif/records/process/project-history/README.md#system) · [CCR / CRP](npc/verif/records/process/project-history/README.md#ccr) · [NPC / Linux 前置审阅](npc/verif/records/process/project-history/README.md#reviews) |
 | Agent 工作 | [全局规则](AGENTS.md) · [操作目录与协作流程](agent/README.md) · [本地检查点](.agent/CURRENT_STATE.md) |
 
@@ -66,7 +66,7 @@
 - **NEMU** 的 native RV64 单 hart 已有 Linux 首启记录，NPC REF 使用另一套构建配置。当前本地模型需重新配对。
 - **NPC** 为单核单发射顺序五级流水，支持 RV64IM 主路径和部分 M 态功能。A、完整特权与 Sv39 尚未实现，ChipLink 仅有结构记录。阶段 A–K 见 `npc/verif/docs/PROJECT_OVERVIEW.md` §3。
 - [B3、B4、riscv-tests 与验证体系的阶段记录](npc/verif/records/process/project-history/README.md#verification)
-- [新核](npc/ooo/README.md) 已在单 hart、单宽乱序整数原型上接入原缓存，执行 RV64A 汇编和 C 程序并逐条对照 NEMU。旧 SoC 仍使用五级核。
+- [新核](npc/ooo/README.md) 已在单 hart、单宽乱序整数原型上接入原缓存，执行 RV64A 汇编和 C 程序并逐条对照 NEMU。独立仿真平台已通过[单 hart Linux 串口交互](npc/verif/records/process/ooo-p3/linux/README.md)，见[验证分工](npc/ooo/README.md#validation)。旧 SoC 仍使用五级核。
 - 🎯 **后续目标**（多核配置仍待评审）
   1. 保留 NEMU native 首启基线，补齐 **NPC 端 Linux 启动**及特权态验证；
   2. **持续对 NPC 架构进行性能分析与优化**（方法底座见

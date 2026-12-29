@@ -2,6 +2,23 @@
 
 [整体计划及人工节点](../../../docs/ooo/README.md#ooo-p3) · [P2 证据](../ooo-p2/evidence/README.md) · [验证建议](../system_review_20261212/validation/README.md#events)
 
+<a id="acceptance"></a>
+## 2026-12-24 阶段总体验收
+
+**OOO-P3 Completed，末单元与阶段待用户确认和提交。** 依据[整体计划](../../../docs/ooo/README.md#ooo-p3)逐项核对。末单元的[复现与证据](linux/evidence/README.md)包含前四项同版回归。范围为单 hart，不推定双宽或多核验收。
+
+| 单元 | 既有交付 | 本轮核对 |
+|---|---|---|
+| 单核 A | [73e8a1e](evidence/README.md) | 两档共 42 次标准与自检程序，原子操作、异常及保留检查 |
+| 特权 | [a772c82](priv/README.md) | 8 次程序，M/S/U、委托、陷入返回和原子等待中断 |
+| Sv39 | [05c19be](sv39/README.md) | 6 次程序及 PTW 单测，权限、故障、同步、A/D 与原子别名 |
+| 平台 | [c648f03](platform/README.md) | 两档各 3 个程序，原时基、FENCE.I、边界、串口和 SBI TIME 通过 |
+| 单 hart Linux | [本轮未提交](linux/README.md) | 启动输入指纹、交接、用户态、真实命令与返回、时间前进均验证 |
+
+## 2026-12-24 单 hart Linux
+
+[第五单元的启动、定时服务和交互](linux/README.md) · [复现与证据](linux/evidence/README.md)。第四单元经用户确认，已提交至 `ooo@c648f03`。
+
 ## 2026-12-24 单 hart 平台与固件
 
 [第四单元的外设、取指同步及 OpenSBI 交接](platform/README.md) · [命令、轨迹与指纹](platform/evidence/README.md)。Sv39 经用户确认，已提交至 `ooo@05c19be`。

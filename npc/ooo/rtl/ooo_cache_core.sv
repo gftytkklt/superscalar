@@ -6,6 +6,9 @@ module ooo_cache_core #(
     parameter integer PLATFORM = 0
 ) (
     input  wire        I_sys_clk, I_rst, I_mtip,
+`ifdef OOO_EXTERNAL_TIME
+    input  wire [63:0] platform_time,
+`endif
     input  wire [31:0] I_inst,
     input  wire        I_inst_valid, I_pc_ready, I_mem_ready,
     output wire [31:0] O_pc,
@@ -26,6 +29,9 @@ module ooo_cache_core #(
     wire [1:0] dmem_size;
     ooo_core #(.ROB_DEPTH(ROB_DEPTH), .PRIVILEGED(PRIVILEGED), .PLATFORM(PLATFORM)) core (
         .clk(I_sys_clk), .rst(I_rst), .mtip(I_mtip),
+`ifdef OOO_EXTERNAL_TIME
+        .platform_time(platform_time),
+`endif
         .fence_ready(fence_ready), .fence_req(fence_req), .dmem_machine(dmem_machine),
         .imem_addr(imem_addr), .imem_ready(imem_ready), .imem_flush(imem_flush),
         .imem_valid(imem_valid), .imem_error(imem_error), .imem_data(imem_data),

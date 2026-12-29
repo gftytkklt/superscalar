@@ -7,6 +7,9 @@ module ooo_core #(
     parameter integer PLATFORM = 0
 ) (
     input  wire        clk, rst, mtip,
+`ifdef OOO_EXTERNAL_TIME
+    input  wire [63:0] platform_time,
+`endif
     output wire [63:0] imem_addr,
     output wire        imem_ready, imem_flush,
     input  wire        imem_valid, imem_error,
@@ -171,6 +174,9 @@ module ooo_core #(
     if (PRIVILEGED != 0) begin : with_priv
         ooo_priv priv (
             .clk(clk), .rst(rst), .mtip(mtip), .retired(retire_valid), .sys_commit(sys_commit),
+`ifdef OOO_EXTERNAL_TIME
+            .platform_time(platform_time),
+`endif
             .insn(retire_insn), .rs1(sys_commit ? sys_operand : src1),
             .trap_valid(trap_valid), .trap_irq(trap_irq), .trap_cause(trap_cause),
             .trap_pc(trap_pc), .trap_tval(trap_tval), .trap_target(trap_target),

@@ -21,6 +21,7 @@ class AxiRam {
     const unsigned delay;
     const bool timeout, bad_r, bad_b;
     std::ostream &bus;
+    const bool trace_bus;
 
     // Lay out SRAM first so Signature::check sees the same bytes as the bus.
     bool serial(uint32_t addr) const { return uart && addr - UART < 8; }
@@ -47,7 +48,7 @@ class AxiRam {
     uint64_t rdata = 0;
 
     void address(uint64_t cycle, const Burst &a, bool store) {
-        bus << std::dec << cycle << (store ? " AW 0x" : " AR 0x") << std::hex << a.addr
+        if (trace_bus) bus << std::dec << cycle << (store ? " AW 0x" : " AR 0x") << std::hex << a.addr
             << std::dec << ' ' << a.id << ' ' << a.len << ' ' << a.size << ' ' << a.burst << '\n';
         // The burst converter emits FIXED singles. Cache lines use INCR.
         if (a.size > 3 || a.addr % a.bytes() || a.burst > 1 || (a.len && a.burst != 1))
@@ -78,10 +79,10 @@ class AxiRam {
 
 public:
     AxiRam(const std::vector<uint8_t> &image, unsigned cycles,
-           const std::string &fault, std::ostream &log, Uart *port = nullptr)
+           const std::string &fault, std::ostream &log, Uart *port = nullptr, bool trace = true)
         : uart(port), capacity(port ? 128u << 20 : PSRAM),
           ram(SRAM + capacity + FLASH), delay(cycles), timeout(fault == "timeout"),
-          bad_r(fault == "rresp"), bad_b(fault == "bresp"), bus(log),
+          bad_r(fault == "rresp"), bad_b(fault == "bresp"), bus(log), trace_bus(trace),
           r_wait(delay), w_wait(delay) {
         if (fault != "none" && !timeout && !bad_r && !bad_b)
             throw std::runtime_error("unknown AXI fault " + fault);
@@ -130,7 +131,7 @@ public:
             w_wait = delay;
         } else if (d.io_master_wvalid && d.io_master_wready) {
             unsigned strb = d.io_master_wstrb;
-            bus << std::dec << cycle << " W 0x" << std::hex << w.addr << std::dec << ' ' << w.id
+            if (trace_bus) bus << std::dec << cycle << " W 0x" << std::hex << w.addr << std::dec << ' ' << w.id
                 << " 0x" << std::hex << d.io_master_wdata << " 0x" << strb << std::dec
                 << ' ' << unsigned(d.io_master_wlast) << '\n';
             if (bool(d.io_master_wlast) != (w.len == 0))
@@ -155,7 +156,7 @@ public:
             }
             w_wait = delay;
         } else if (d.io_master_bvalid && d.io_master_bready) {
-            bus << std::dec << cycle << " B 0x" << std::hex << w.addr << std::dec << ' '
+            if (trace_bus) bus << std::dec << cycle << " B 0x" << std::hex << w.addr << std::dec << ' '
                 << w.id << ' ' << unsigned(d.io_master_bresp) << '\n';
             if (d.io_master_bresp) throw std::runtime_error("AXI BRESP");
             responding = false;
@@ -172,7 +173,7 @@ public:
             read_beat();
             r_wait = delay;
         } else if (d.io_master_rvalid && d.io_master_rready) {
-            bus << std::dec << cycle << " R 0x" << std::hex << r.addr << std::dec << ' ' << r.id
+            if (trace_bus) bus << std::dec << cycle << " R 0x" << std::hex << r.addr << std::dec << ' ' << r.id
                 << " 0x" << std::hex << rdata << std::dec << ' ' << unsigned(d.io_master_rlast)
                 << ' ' << unsigned(d.io_master_rresp) << '\n';
             if (d.io_master_rresp) throw std::runtime_error("AXI RRESP");

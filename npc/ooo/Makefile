@@ -201,3 +201,26 @@ platform-model: $(BOARD)/soc.v $(CORE) system/p2_top.sv system/axi.h system/obse
 	  --Mdir $(BOARD)/obj --timescale 1ns/1ns --no-timing -Wno-fatal -Wno-DECLFILENAME \
 	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -I$(abspath system)" -DP2_OOO -DOOO_PLATFORM \
 	  $(BOARD)/soc.v $(CORE) system/p2_top.sv $(abspath platform/model.cpp)
+
+# Linux shares the DTB and peripherals, with one timer tick per 500 core cycles.
+P8 ?= ../verif/build
+.PHONY: linux-model linux-unit time-unit linux
+time-unit: rtl/ooo_priv.sv sim/time_tb.sv
+	@mkdir -p $(BOARD)
+	iverilog -g2012 -s time_tb -o $(BOARD)/time_tb $^
+	vvp $(BOARD)/time_tb
+	iverilog -g2012 -DOOO_EXTERNAL_TIME -s time_tb -o $(BOARD)/external_time_tb $^
+	vvp $(BOARD)/external_time_tb
+linux-unit: time-unit platform-unit $(BOARD)/boot.bin $(BOARD)/ooo.dtb
+	python3 -B platform/linux_images_test.py --board $(BOARD) --firmware $(FW_DIR) --p8 $(P8)
+	python3 -B platform/linux_console_test.py
+$(BOARD)/linux-soc.v: $(P2)/ooo_soc.v platform/soc.py
+	@mkdir -p $(@D)
+	python3 -B platform/soc.py $< $@ --linux
+linux-model: $(BOARD)/linux-soc.v $(CORE) system/p2_top.sv system/axi.h system/observe.h platform/linux.cpp platform/uart.h
+	verilator --cc --exe --build -j $(JOBS) --top-module p2_top --assert \
+	  -MAKEFLAGS "OPT_FAST=-O3" --Mdir $(BOARD)/linux-obj --timescale 1ns/1ns --no-timing -Wno-fatal -Wno-DECLFILENAME \
+	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -I$(abspath system)" -DP2_OOO -DOOO_PLATFORM \
+	  -DOOO_EXTERNAL_TIME $(BOARD)/linux-soc.v $(CORE) system/p2_top.sv $(abspath platform/linux.cpp)
+linux: linux-model linux-unit
+	python3 -B platform/linux_run.py --board $(BOARD) --firmware $(FW_DIR) --p8 $(P8)

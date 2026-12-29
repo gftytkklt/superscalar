@@ -62,7 +62,11 @@ module p2_top (
     assign fence_start = dut.inst_fencei;
     assign fence_done = dut.cpu_core_e.fence_ready;
     always @(posedge clock) if (!reset) begin
-        assert (dut.cpu_core_e.core.with_priv.priv.cycles == mtime);
+        assert (dut.cpu_core_e.core.with_priv.priv.time_value == mtime);
+`ifdef OOO_EXTERNAL_TIME
+        assert (dut.cpu_core_e.core.with_priv.priv.cycles == mtime * 500 + 64'(dut.clint_e.prescale));
+        assert (dut.clint_e.prescale < 500);
+`endif
         assert (dut.mem_fencei == fence_start);
         assert (!fence_start || !(dut.cpu_pc_valid || load_req || store_req));
     end

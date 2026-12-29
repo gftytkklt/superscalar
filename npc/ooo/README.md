@@ -2,7 +2,22 @@
 
 [架构与整体计划](../verif/docs/ooo/README.md) · [OOO-P1 实测与限制](../verif/records/process/ooo-p1/README.md) · [OOO-P2 裸核对拍](../verif/records/process/ooo-p2/README.md) · [OOO-P3 单核 A](../verif/records/process/ooo-p3/README.md) · [特权与陷入](../verif/records/process/ooo-p3/priv/README.md) · [Sv39](../verif/records/process/ooo-p3/sv39/README.md) · [单核平台与 OpenSBI](../verif/records/process/ooo-p3/platform/README.md) · [原核](../README.md)
 
-`ooo_core` 是独立、可综合的单 hart 原型。它从 `0x30000000` 执行整数程序，可越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。可在两段 RAM 中执行 RV64A 的 LR/SC 与 AMO，并在 M/S/U 间切换、处理异常和响应中断。支持 Bare 和 Sv39 地址翻译。[独立仿真平台](#platform)可执行 OpenSBI 和 S 态探针。双核、双发射和 Linux 在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
+`ooo_core` 是独立、可综合的单 hart 原型。它从 `0x30000000` 执行整数程序，可越过未完成的乘除和等待操作数的指令，按程序顺序交付结果。可在两段 RAM 中执行 RV64A 的 LR/SC 与 AMO，并在 M/S/U 间切换、处理异常和响应中断。支持 Bare 和 Sv39 地址翻译。[独立仿真平台](#platform)可执行 OpenSBI 和 S 态探针。已在同一平台上启动单 hart Linux 并通过[BusyBox 串口交互验证](#linux)。双核和双发射仍在后续目标中。本目录单独选源和构建，原 SoC 不会选入新核。
+
+<a id="validation"></a>
+## 旧测试在新核上怎么跑
+
+旧五级核的 [tb_main.cpp](../verif/tb_main.cpp) 和 [SoC 仿真](../Makefile)沿用原顶层。新核有独立的退休、陷入和访存事件，使用本目录的 [Makefile](Makefile) 选择模型。旧测试源码、预期结果和参考机可以分别复用。各行独立说明验证范围。
+
+| 在 npc/ooo 执行 | 程序与模型 | 如何判定 |
+|---|---|---|
+| `make compare` | [原汇编](../verif/tests)中的 shift_fwd、bug3_div、lduse_fwd，另有定向和随机流。两种除法器、两档 ROB。 | [本地顺序模型](sim/reference.h)逐条核对，检查写入签名和错误写回负控。legacy 指除法器选型。 |
+| `make system` | 上述三例、原 cache_data 和新增 cache_probe，同一镜像分别跑原核与新核。 | [运行器](system/run.py)按程序序对照两核与隔离构建的无设备 NEMU REF，另验签名、总线写回、异常和注错。 |
+| `make sv39` | 包含 system、atomic、priv。复用 rv64ua 的 19 个测试体、NEMU 的三份汇编，另加本地探针。 | 对共同语义逐条对拍。中断时序、页表写回等用定向检查器核对。 |
+| `make platform` | 新核、原缓存与 CLINT、仿真 AXI RAM 和 UART。OpenSBI 进入 S 态探针。 | 核对固件参数、定时器、串口单字节往返、FENCE.I、边界和权限。 |
+| `make linux` | 在同一平台用 P8 Linux Image 代替探针。 | [串口交互](#linux)、客体输出、定时中断与用户态退休共同判定。 |
+
+后二者直接运行 Verilator 生成的新核模型。旧 P8 的 native NEMU 是软件基线，无设备 REF 不提供这些平台事件。整段 Linux 没有逐指令对拍。上述命令也不包含旧 SoC 全量回归、原核所有微测或形式化验证。
 
 ## 复现
 
@@ -104,13 +119,27 @@ make -C npc/ooo -j2 DIV=compact ppa
 |---|---|
 | 0x80000000–0x87ffffff | 128 MiB 主 RAM，可取指、读写、使用原子指令和页表 |
 | 0x02004000–0x02004007 | M 态 mtimecmp，对齐 32/64 位读写，复位全 1 |
-| 0x0200bff8–0x0200bfff | M 态 mtime，对齐 32/64 位只读，复位后每拍加一 |
+| 0x0200bff8–0x0200bfff | M 态 mtime，对齐 32/64 位只读，原平台每拍加一，Linux 仿真每 500 拍加一 |
 | 0x10000000–0x10000007 | [轮询式 16550 子集](platform/uart.h)，仅字节读写，发送立即完成，无中断 |
 
 - [设备树](platform/ooo.dts.S)声明单 hart、1 MHz 时基和串口。MMIO 禁止取指、原子操作和隐式页表访问。有效 S/U 权限不可直接访问计时器。串口可经页表显式映射。
 - 队首 FENCE.I 暂停取指，桥先排空旧请求，再通知两侧缓存同步。缓存完成写回和失效后才允许退休，从 PC+4 重取。I 口未发出请求时，地址值不参与判断缓存是否就绪。
 - [镜像检查器](platform/images.py)核对本地 P8 固件指纹、ELF 装载范围、DTB 和各镜像边界。宿主预装固件、[S 态探针](platform/probe.S)和 DTB。[Flash 启动桩](platform/boot.S)以 a0=0、a1=0x82200000 进入 0x80000000，固件跳至 0x80200000。
 - [运行器](platform/run.py)在两档延迟下运行[物理边界](platform/bounds.S)、[翻译与设备权限](platform/translated.S)和固件。[检查器](platform/verify.py)核对 CSR 探测、S 态交接、自修改代码、两次 SBI TIME 调用、MTIP、STIP、SRET 与串口往返。固件初始化仅记录关键 CPU 事件，交接后保留全部事件。完整 AXI 记录在各自的 `.bus`。见[验收证据](../verif/records/process/ooo-p3/platform/evidence/README.md)。
+
+<a id="linux"></a>
+## 单 hart Linux 启动和交互
+
+在根目录运行 `make -C npc/ooo BUILD=build/linux/final linux`。只检查镜像、串口、控制台和计时 CSR 用 `linux-unit`。单独运行 [cycle/time 读回检查](sim/time_tb.sv)用 `time-unit`。需要[本地 P8 资产](../verif/linux/boot/README.md)，[镜像检查](platform/linux_images.py)使用原始清单、固件 bin/ELF、内核和固件配置、Image 与内嵌的 initramfs。加载 0x82200000 处的[新平台设备树](platform/ooo.dts.S)，命令行为 `console=ttyS0,115200 earlycon`。旧设备树的串口是 0xa00003f8，新平台为 0x10000000。
+
+按用户确认的时钟比，只有 `linux-model` 选用 `linux-soc.v` 和 `OOO_EXTERNAL_TIME`。CLINT 每 500 个核心周期增加一次 mtime，time CSR 直接读取该寄存器。cycle CSR 每拍增加。DTB 的 1 MHz 配合 Linux 的 HZ=250，每 2,000,000 拍一个周期。此比值不表示综合达到 500 MHz。原平台继续测试每拍一 tick。
+
+1. [模型](platform/linux.cpp)检查 Flash 复位、固件和 Linux 入口、特权级、a0、a1、satp、Sv39 和用户态执行。每千万拍输出退休 PC、定时器与串口进度。Linux 长跑省略逐笔 AXI 日志，保留握手与错误检查。定向平台用例仍写完整日志。
+2. 主机管道接入 [UART](platform/uart.h)。Linux 以 IRQ=0 轮询 IIR，仍需上报接收、短包及发送就绪状态。模型复用 [P8 串口](../../nemu/src/device/serial.c)的 16 字节队列、回环与简化超时语义，无外部中断线。RX 在 AXI 读握手完成后计数，内部回环单独处理。
+3. [控制台检查](platform/linux_console.py)先查启动里程碑和行首 `/ # `。依次执行 `cat /proc/uptime`、`ls /`、`cat /init`、`cat /proc/uptime`。每条命令用 `&& echo` 打印独立标记，核对命令回显、结果正文、标记独占一行和下一次提示符。目录项逐个匹配，/init 按换行归一后的完整内容核对。脚本里的 PS1 不能触发发送。
+4. [宿主](platform/linux_run.py)要求客体时间递增，首次接收和停止之间有 MTIP、STIP、比较器更新、SRET 和 U 态退休。成功后关闭输入并等待模型正常退出。宿主主动停止不证明 Linux 关机。超时、中途退出、错误输出及输入漂移都不通过。
+
+每次在 `$(BUILD)/platform/linux-*` 下生成 `inputs.json`、`progress.log`、`tx.uart`（客体输出）、`sent.uart`（宿主发送）、`rx.uart`（客体读入）及 `result.json`。应结合退出状态和本次目录核对。[执行记录](../verif/records/process/ooo-p3/linux/README.md)区分离线检查与实际启动进展。
 
 ## 缓存与裸核对拍
 

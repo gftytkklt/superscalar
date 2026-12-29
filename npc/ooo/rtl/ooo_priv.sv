@@ -2,6 +2,9 @@
 // but only a trap or a retiring SYSTEM instruction can modify the CSR bank.
 module ooo_priv (
     input  wire        clk, rst, mtip, retired, sys_commit,
+`ifdef OOO_EXTERNAL_TIME
+    input  wire [63:0] platform_time,
+`endif
     input  wire [31:0] insn,
     input  wire [63:0] rs1,
     input  wire        trap_valid, trap_irq,
@@ -27,6 +30,12 @@ module ooo_priv (
     reg [63:0] mstatus, mie, medeleg, mideleg, mtvec, stvec;
     reg [63:0] mscratch, sscratch, mepc, sepc, mcause, scause, mtval, stval;
     reg [63:0] mcounteren, scounteren, cycles, instret;
+    // A slower platform timer must share the CLINT counter with rdtime.
+`ifdef OOO_EXTERNAL_TIME
+    wire [63:0] time_value = platform_time;
+`else
+    wire [63:0] time_value = cycles;
+`endif
     reg [63:0] satp;
     wire [1:0] data_mode = mode == M && mstatus[17] ? mstatus[12:11] : mode;
     assign translate_i = satp[63] && mode != M;
@@ -99,7 +108,7 @@ module ooo_priv (
             12'h343: result = mtval;
             12'h344: result = mip;
             12'hc00: begin accessible = counters[0]; result = cycles; end
-            12'hc01: begin accessible = counters[1]; result = cycles; end
+            12'hc01: begin accessible = counters[1]; result = time_value; end
             12'hc02: begin accessible = counters[2]; result = instret; end
             12'hf11, 12'hf12, 12'hf13, 12'hf14: result = 0;
             default: accessible = 0;

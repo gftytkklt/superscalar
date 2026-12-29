@@ -113,6 +113,73 @@ static void transfers(unsigned delay) {
     reject("invalid read", [&] { m.ar(0x88000000); });
 }
 
+static void polling(unsigned delay) {
+    Uart uart;
+    Master m(delay, uart);
+    auto wr = [&](unsigned reg, uint8_t data) { m.write(reg, data); m.b(); };
+    auto rd = [&](unsigned reg, uint8_t data) { m.ar(UART + reg); m.r(uint64_t(data) << (8 * reg)); };
+
+    // 8250 probe, including the modem status loopback pattern.
+    wr(1, 0xff);
+    rd(1, 15);
+    wr(1, 0);
+    wr(4, 0xfa);
+    rd(4, 0x1a);
+    rd(6, 0x90);
+    wr(4, 0x15);
+    rd(6, 0x60);
+    wr(2, 7);
+    for (unsigned i = 0; i < 17; ++i) wr(0, i);
+    check(!uart.room(), "loopback FIFO limit");
+    reject("RX full", [&] { uart.push(0xff); });
+    rd(2, 0xc1); // IER disabled
+    for (unsigned i = 0; i < 16; ++i) rd(0, i);
+    rd(5, 0x60);
+    wr(4, 0);
+    rd(6, 0);
+    check(uart.tx.empty() && uart.received.empty(), "loopback leaked to console");
+
+    // A stalled IIR response acknowledges THRE once, even if data arrives
+    // before the R handshake.
+    wr(1, 3);
+    m.ar(UART + 2);
+    uart.push('Q');
+    for (unsigned i = 0; i < delay + 3; ++i) m.step();
+    m.r(0xc2ULL << 16);
+    rd(2, 0xc4);
+    rd(0, 'Q');
+    rd(2, 0xc1);
+    wr(1, 3);
+    rd(2, 0xc1);
+    wr(1, 1);
+    wr(1, 3);
+    rd(2, 0xc2);
+    wr(0, 'T');
+    uart.push('R');
+    rd(2, 0xc4); // RX priority over THRE
+    rd(0, 'R');
+    rd(2, 0xc2);
+    rd(2, 0xc1);
+    check(uart.tx == "T" && uart.received == "QR", "polled TX/RX");
+    wr(2, 4);
+    rd(2, 2);
+    rd(2, 1);
+
+    // A short command tail still wakes the poller below the FIFO trigger.
+    constexpr unsigned trigger[] = {1, 4, 8, 14};
+    for (unsigned i = 0; i < 4; ++i) {
+        wr(2, 3 | (i << 6));
+        check(uart.room() == 16, "RX clear");
+        for (unsigned j = 1; j < trigger[i]; ++j) uart.push(j);
+        rd(2, i ? 0xcc : 0xc1);
+        uart.push(0);
+        rd(2, 0xc4);
+    }
+    wr(2, 3);
+    rd(2, 0xc1);
+    check(uart.received == "QR", "discarded bytes counted as consumed");
+}
+
 static void faults(unsigned delay) {
     Uart uart;
     uart.push('X');
@@ -168,6 +235,7 @@ int main() try {
     reject("invalid read", [&] { bare.byte(UART); });
     for (unsigned delay : {0u, 3u}) {
         transfers(delay);
+        polling(delay);
         faults(delay);
         std::cout << "[PASS] UART/RAM delay=" << delay << '\n';
     }
