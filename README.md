@@ -7,7 +7,8 @@
 | 处理器、验证与调试 | [NPC 架构](npc/README.md) → [验证环境](npc/verif/README.md) → [项目总览](npc/verif/docs/PROJECT_OVERVIEW.md) |
 | 乱序 CPU 原型 | [目标架构](npc/verif/docs/ooo/README.md) · [单宽 RTL 与复现](npc/ooo/README.md) · [正确性与 PPA 对照](npc/verif/records/process/ooo-p1/README.md) · [裸核对拍](npc/verif/records/process/ooo-p2/README.md) · [单核 A](npc/verif/records/process/ooo-p3/README.md) · [特权与陷入](npc/verif/records/process/ooo-p3/priv/README.md) · [Sv39 地址翻译](npc/verif/records/process/ooo-p3/sv39/README.md) · [单核平台与 OpenSBI](npc/verif/records/process/ooo-p3/platform/README.md) · [单 hart Linux 验证](npc/verif/records/process/ooo-p3/linux/README.md) |
 | 阶段成果及证据 | [系统修复与审阅](npc/verif/records/process/project-history/README.md#system) · [CCR / CRP](npc/verif/records/process/project-history/README.md#ccr) · [NPC / Linux 前置审阅](npc/verif/records/process/project-history/README.md#reviews) |
-| Agent 工作 | [全局规则](AGENTS.md) · [操作目录与协作流程](agent/README.md) · [本地检查点](.agent/CURRENT_STATE.md) |
+| 运行与排错 | [原核仿真](npc/verif/docs/simulation/README.md) · [程序速查](npc/verif/docs/RUN_GUIDE.md) · [调试](npc/verif/docs/DEBUG_WORKFLOW.md) · [验证判据](npc/verif/docs/VERIF_TESTS.md) |
+| 工程协作 | [维护者入口](AGENTS.md) · [验证记录索引](npc/verif/records/README.md) |
 
 ## 整体架构
 
@@ -83,15 +84,25 @@
 
 ## 使用
 
+在 Linux 工作区根目录运行。核对 Verilator、RISC-V 交叉工具链和 C++ 编译器，原核裸测还需要本地 `npc/scripts/linker-soc.ld`。两个示例使用独立输出目录。
+
+```bash
+make -C npc/ooo BUILD=build/local-lint lint
+make -C npc/verif BUILD=build/local-micro run T=cache_data
+```
+
+第一条只检查新核选源的语法与 lint 规则。第二条运行原核微测试，核对正常退出、`[SIGNATURE] cache_data MATCH` 和 `RESULT: PASS`。详细输入与覆盖见[原核命令](npc/verif/docs/simulation/README.md#core)、[新核接口与复现](npc/ooo/README.md#复现)。整机 `sim`、`verilog` 和 NEMU native 的部分构建/运行入口会调用自动提交，先读[调用链和影响](npc/verif/docs/simulation/README.md)。
+
 - 子项目编译/仿真各自在自己的目录内以 `make` 驱动（参见各子项目 README）；
 - 顶层 `Makefile` 仅用于 ysyx 自动 git 提交（tracer 机制），请勿修改其中"勿动"部分。
 
 ## 分支说明（本地）
 
-- boot_linux（当前分支）: M1 Linux native首启与REF已完成/Handoff，P9 `14179a3`、收尾`6bf7ba2`；[启动配方](npc/verif/linux/boot/README.md)。[M2 NPC A扩展计划](npc/verif/docs/LINUX_M2_PLAN.md) v0.2 已于 2026-10-21 确认，P1 设计讨论进行中；采用人工RTL/验证、AI设计与审查模式。
+- `ooo` 保留原核作为对照，在 [npc/ooo](npc/ooo/README.md) 独立构建新核。该分支的单 hart Linux 记录只覆盖独立仿真平台。
+- `boot_linux` 保存原核路线。见 [M1 native Linux 与 REF 启动配方](npc/verif/linux/boot/README.md)和 [M2 A 扩展计划与分工](npc/verif/docs/LINUX_M2_PLAN.md)。
 - new_world: PA4.5选做部分分支，npc验证环境与用例搭建
 - soc: 与第六期讲义兼容的分支，大概开发至SPI接口（未完成）
 - pa3-test: 软件部分运行仙剑和rt的第五期流片环境
-- 其余分支: 我也记不清都是什么了
+- 其余分支的用途未核实。用 `git branch --show-current` 查看检出分支。
 
 [lecture note]: https://ysyx.oscc.cc/docs/

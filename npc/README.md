@@ -1,6 +1,6 @@
 # npc — 自研 RISC-V64 处理器
 
-[工程入口](../README.md) · [验证环境](verif/README.md) · [仿真操作](../agent/skills/simulation/README.md) · [阶段与审阅记录](verif/records/process/project-history/README.md)
+[工程入口](../README.md) · [验证环境](verif/README.md) · [仿真操作](verif/docs/simulation/README.md) · [阶段与审阅记录](verif/records/process/project-history/README.md)
 
 另有[独立乱序整数核](ooo/README.md)，见[目标架构](verif/docs/ooo/README.md)、[首阶段实测](verif/records/process/ooo-p1/README.md)、[裸核对拍](verif/records/process/ooo-p2/README.md)、[单核 A 程序验证](verif/records/process/ooo-p3/README.md)、[特权与陷入](verif/records/process/ooo-p3/priv/README.md)、[Sv39 地址翻译](verif/records/process/ooo-p3/sv39/README.md) · [单核平台与 OpenSBI](verif/records/process/ooo-p3/platform/README.md) · [单 hart Linux 验证](verif/records/process/ooo-p3/linux/README.md) · [双宽评审与单宽对照](verif/records/process/ooo-p4/README.md)。以下 SoC 说明对应原五级核。
 
@@ -32,13 +32,13 @@ npc/
 │   │                        #   + 历史阶段计划 B3_PLAN·STAGE_B3_CACHE_PERF·B4_PLAN·B4_Q7_PLAN
 │   ├── records/             # 归档区：process/(按推进顺序的过程日志) + knowledge/(经验复盘)，见其 README
 │   ├── Makefile             # 裸核微验证：all/run/fst/assert/assert-cache/formal/ptest/pboot/bins
-│   ├── tb_main.cpp          # 裸核 AXI4 从端模型 + 时钟/复位，检测错误与超时，未统一检查用例签名
+│   ├── tb_main.cpp          # 裸核 AXI4 从端模型 + 时钟/复位，检查错误、超时与逐例写入签名（tb_signatures.h）
 │   ├── tb_axiburst.cpp      # axiburst 专用 tb（配合 formal/axiburst.sby）
 │   ├── tests/               # 汇编微测试 15 例：bug2_csr/bug3_div/bug4_fencei/cache_data/cache_region/
 │   │                        #   fencei_cache/fencei_pipeline/lduse_fwd/partial_store/pmem_stress/
 │   │                        #   psram_burst/residual_mret/mret_status/inst_misaligned/shift_fwd
 │   ├── assert/              # 12 个 .sv，源码共 62 处 $error，编译配置与覆盖限制见 §5
-│   ├── formal/              # SymbiYosys 有界检查：div.sby(z3,100)/axiburst.sby(z3,35)/
+│   ├── formal/              # SymbiYosys 有界检查：div.sby(boolector,100)/axiburst.sby(z3,35)/
 │   │                        #   icache.sby(boolector,20)/pipeline.sby(boolector,12，历史另测 20)
 │   │                        #   + props_*.sv + trim_rtl.py（props_dcache.sv 为残留：dcache.sby 已移除）
 │   ├── perf/                # 性能/看门狗探针 10 个（perf_counters/dcache_stats/icache_stats/apbdly_check/
@@ -117,9 +117,9 @@ ysyx_22040750 (vsrc/ysyx_22040750.v)
 
 ## 4. 仿真执行方法
 
-- <a id="41-全系统仿真soc--可选-difftest"></a>[§4.1 全系统仿真与 difftest](../agent/skills/simulation/README.md#soc)　`sim` 及其调用链涉及自动提交，执行前先读副作用说明。
-- <a id="42-独立核微验证npcverif模块级微测试用"></a>[§4.2 独立核微验证](../agent/skills/simulation/README.md#core)
-- <a id="43-调试辅助"></a>[§4.3 调试辅助](../agent/skills/simulation/README.md#debug)
+- <a id="41-全系统仿真soc--可选-difftest"></a>[§4.1 全系统仿真与 difftest](verif/docs/simulation/README.md#soc)　`sim` 及其调用链涉及自动提交，执行前先读副作用说明。
+- <a id="42-独立核微验证npcverif模块级微测试用"></a>[§4.2 独立核微验证](verif/docs/simulation/README.md#core)
+- <a id="43-调试辅助"></a>[§4.3 调试辅助](verif/docs/simulation/README.md#debug)
 
 ## 5. 后续更完备验证的开发策略
 

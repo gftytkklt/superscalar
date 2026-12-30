@@ -4,13 +4,16 @@
 
 从根规则进入。核对当前交互主线和授权后，按触发条件读对应模块。各模块共用原计划、队列和证据，目录顺序不代表执行顺序。
 
-本地资料沿用原忽略策略。仅有 Git 副本时，请先按[状态职责与持久化](state/README.md)核对工作流政策、六份状态文件和当前任务证据。缺失信息按 Guard 处理。
+本地资料沿用原忽略策略。仅有 Git 副本时，请先按[状态职责与持久化](state/README.md)核对与任务有关的本地状态、政策和证据。缺失信息按 Guard 处理。
 
 ## 常用操作
 
+默认按接管 → 规划 → 实施与自验 → 复核 → 集成 → 留档 → 停点执行。已有计划、验收或快照按 ID 复用。下表和短指令表合为一份技能注册表，按事件选读。
+
 | 何时使用 | 入口 | 产出或停点 |
 |---|---|---|
-| 新任务或既有计划续作 | [计划、范围、验收与人工停点](../npc/verif/docs/WORKFLOW_POLICY.md) | 形成必要计划或复用原计划 |
+| 新目标、调整依赖或验收范围 | [规划与变更](skills/plan-change/README.md) | 任务卡、阻塞条件和状态转换 |
+| 实施、验证、返工、集成 | [执行与验证](skills/execute-verify/README.md) | 按原判据核实正反例，区分失败、缺测和失效 |
 | 每轮执行、补改、用户示意提交 | [每轮执行与提交收尾](skills/turn/README.md) | 报告、授权范围内的回执与会话建议 |
 | 同一单元多人协作 | [多 agent 协作](skills/collaboration/README.md) | 派发单、回报单、集成单 |
 | 文档清点、迁移、索引复核 | [文档资产整理](skills/document-maintenance/README.md) | 对照清单与终检 |
@@ -32,6 +35,8 @@
 | [Context Recovery](skills/resume/README.md#context-recovery--context-compressed-处理) | `执行 Context Recovery，然后继续当前 Phase。` |
 | [Task Resume](skills/resume/README.md#task-resume) | `执行 Task Resume，从最近有效状态继续。` |
 | [Milestone Handoff](skills/milestone-handoff/README.md) | `Mx 已完成。执行 Milestone Handoff。不要开始下一 Milestone。` |
+| [只读报告](skills/resume/README.md#project-resume) | `状态` / `总结`，核实后仅报告，不落档或开工 |
+| [收尾](skills/turn/README.md) | `落档` 只补必要留档，`提交` 仅确认和授权本批已报告改动 |
 
 这些指令只触发协议事件，所需范围/验收从当前状态与已有计划定位，不要求用户重述规则；不能跳过 Guard、提交门槛或用户停点。
 
@@ -43,6 +48,7 @@
 
 | 主题 | 原有材料 |
 |---|---|
+| 独立乱序核 | [定义与验收](../npc/verif/docs/ooo/README.md) · [接口与复现](../npc/ooo/README.md) · [证据索引](../npc/verif/records/process/README.md) |
 | 运行、验证和调试 | [运行速查](../npc/verif/docs/RUN_GUIDE.md) · [验证体系](../npc/verif/docs/VERIF_TESTS.md) · [调试方法](../npc/verif/docs/DEBUG_WORKFLOW.md) · [技术目录](../npc/verif/README.md) |
 | Linux | [双端启动计划](../npc/verif/docs/LINUX_PLAN.md) · [M2 分工与审查](../npc/verif/docs/LINUX_M2_PLAN.md) |
 | 系统栈审阅、修复 | [CCR 计划](../npc/verif/docs/CODE_CORRECTNESS_REVIEW_PLAN.md) · [CRP 批次、验证与证据](../npc/verif/records/process/code_correctness_review/workflow/README.md) |
@@ -50,4 +56,4 @@
 
 ## 维护约定
 
-可复用操作统一放在 `agent/skills/<操作名>/README.md`。用“触发、输入、交付”开头，写清步骤、证据、失败处理和停点，最后链接回本页。沿用项目 README 跟踪规则，直接按链接读取，无须安装或启用插件。新增模块时登记在本页，迁移时保留旧路径和锚点。计划与历史证据继续保存在原分区。
+只维护 `agent/skills/<name>/README.md`。以 YAML 的 `name`（同目录名）、`description` 声明用途，正文给触发与排除、输入、交付、步骤、边界、验收和异常处理，登记本页并回链。根入口显式加载，沿用 Git 跟踪的 README 文件名。当前工作区 `.agents/` 只读，`SKILL.md` 被忽略，不能依赖客户端自动发现。保留旧路径和锚点，专项命令、计划及证据从项目原件引用。

@@ -13,6 +13,8 @@
 <a id="system-repair-commit-20261212"></a>
 > **2026-12-12 提交回执**。文档提交 `06158ca` 已接入 `boot_linux`。用户确认已报告的修复范围后，根仓库提交 `7e9949c`，配套提交为 `am-kernels` 的 `f9663a7` 和 `npc/ysyxSoC` 的 `82d85c6c`。各报告保留提交前的状态。复现 R45 仍需本地延迟配置，裸机目录、模型和原始日志沿用本地保存约定。
 
+> **2026-12-30 工程治理** · [Agent 工作流迁移、证据与接续演练](agent-20261230/README.md)。历史“当前”和“唯一入口”仅对应各自日期及分支，接续见[冷启动入口](../../../../.agent/CURRENT_STATE.md#active-execution-context)。
+
 > **当前状态导航（2026-10-21）**：CRP既有批准范围已确认关闭并提交65edf6c；下方各日期计数、待确认/提交、未开始均保留当时截面。现行逐项结论见[修复台账](code_correctness_review/repair-status/README.md)。用户要求回到Linux启动主线，P1已获用户授权启动，记录见[LINUX_M2_AMO](LINUX_M2_AMO.md#m2-p1-start-20261021)，唯一下一入口见[TASK_QUEUE / Linux Next](../../../../.agent/TASK_QUEUE.md#linux-next)。
 
 > **按项目推进顺序组织**：访存体系（阶段1–3）→ RT-Thread/SDRAM/外设（阶段F–K）→ B3 性能优化
