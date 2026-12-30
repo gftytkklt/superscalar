@@ -65,37 +65,55 @@ class Ref:
         return self.packet[32], self.packet[:32]
 
 
-def events(path):
-    # CPU-side accepts may precede other retirements. Associate in memory
-    # program order, never by cycle equality or by PC (loops repeat PCs).
-    pending = deque()
-    last = last_ret = last_mem = -1
-    ended = False
+def ordered_rows(path, *, width=2, priv=False, overlap=False):
+    """Validate each cycle's retirement prefix, then expand it in program order."""
+    last, previous = -1, None
     with path.open(encoding="ascii") as stream:
         for n, line in enumerate(stream, 1):
             loc = f"{path}:{n}"
             fields = line.split()
-            require(not ended and len(fields) == 9, f"{loc} malformed/trailing event")
+            require(len(fields) == 9 or (priv and len(fields) == 12), f"{loc} malformed event")
             kind = fields.pop(1)
-            require(all(re.fullmatch(r"[a-fA-F0-9]+", s) for s in fields), f"{loc} hex")
-            cycle, pc, insn, rd, data, addr, mask, cause = (int(s, 16) for s in fields)
-            require(last <= cycle <= U64, f"{loc} cycle order")
-            last = cycle
-            if kind in ("L", "S"):
-                require(cycle > last_mem and not (pc or insn or rd or cause),
-                        f"{loc} invalid memory event")
-                last_mem = cycle
-                pending.append((kind, addr, mask, data))
-                continue
-            require(kind in ("R", "T") and cycle > last_ret and not (addr or mask),
-                    f"{loc} invalid architectural event")
-            last_ret = cycle
-            ended = kind == "T"
-            mem = None
-            if not ended and (insn & 127) in (3, 0x23):
-                require(pending, f"{loc} missing memory request")
-                mem = pending.popleft()
-            yield kind, pc, insn, rd, data, cause, mem
+            require(all(re.fullmatch(r"[0-9a-fA-F]{1,16}", s) for s in fields), f"{loc} hex")
+            values = tuple(int(s, 16) for s in fields)
+            cycle, pc, insn = values[:3]
+            if kind == "R1":
+                require(width == 2 and last == cycle and previous == "R",
+                        f"{loc} invalid retirement prefix")
+                require(pc == (first_pc + 4) & U64 and first_insn & 127 not in (0x63, 0x67, 0x6f, 0x73)
+                        and first_insn & 0x707f != 0x100f and insn & 0x707f != 0x100f
+                        and insn & 127 in (0x0f, 0x13, 0x17, 0x1b, 0x33, 0x37, 0x3b),
+                        f"{loc} invalid retirement pair")
+                require(not priv or values[8:] == first_priv, f"{loc} privilege changed in pair")
+            else:
+                # The old in-order core can accept a memory request on a WB edge.
+                same = overlap and previous in ("L", "S") and kind in ("R", "T")
+                require(cycle > last or (same and cycle == last), f"{loc} cycle order")
+                if kind == "R":
+                    first_pc, first_insn, first_priv = pc, insn, values[8:]
+            last, previous = cycle, kind
+            yield loc, "R" if kind == "R1" else kind, values[1:]
+
+
+def events(path, *, width=2):
+    # CPU-side accepts may precede other retirements. Associate in memory
+    # program order, never by cycle equality or by PC (loops repeat PCs).
+    pending = deque()
+    ended = False
+    for loc, kind, fields in ordered_rows(path, width=width, overlap=True):
+        require(not ended, f"{loc} trailing event")
+        pc, insn, rd, data, addr, mask, cause = fields
+        if kind in ("L", "S"):
+            require(not (pc or insn or rd or cause), f"{loc} invalid memory event")
+            pending.append((kind, addr, mask, data))
+            continue
+        require(kind in ("R", "T") and not (addr or mask), f"{loc} invalid architectural event")
+        ended = kind == "T"
+        mem = None
+        if not ended and (insn & 127) in (3, 0x23):
+            require(pending, f"{loc} missing memory request")
+            mem = pending.popleft()
+        yield kind, pc, insn, rd, data, cause, mem
     require(ended and not pending, f"{path} missing terminal trap or excess memory requests")
 
 
@@ -120,7 +138,7 @@ def check(lib, binary, old, new):
     pc, x = ref.state()
     require(pc == FLASH[0] and x == [0] * 32, "REF initial state")
     count = transfers = 0
-    for left, right in zip_longest(events(old), events(new)):
+    for left, right in zip_longest(events(old, width=1), events(new)):
         where = f"event {count} REF pc={pc:#x}"
         require(left == right, f"{where} old={left} new={right}")
         kind, dut_pc, insn, rd, data, cause, mem = left

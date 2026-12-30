@@ -1,7 +1,7 @@
 // Privilege state belongs to the ROB head. Decode and reads are combinational,
 // but only a trap or a retiring SYSTEM instruction can modify the CSR bank.
 module ooo_priv (
-    input  wire        clk, rst, mtip, retired, sys_commit,
+    input  wire        clk, rst, mtip, retired, retired1, sys_commit,
 `ifdef OOO_EXTERNAL_TIME
     input  wire [63:0] platform_time,
 `endif
@@ -134,7 +134,7 @@ module ooo_priv (
             instret <= 0;
         end else begin
             cycles <= cycles + 1;
-            if (retired) instret <= instret + 1;
+            if (retired) instret <= instret + (retired1 ? 2 : 1);
         end
     end
 

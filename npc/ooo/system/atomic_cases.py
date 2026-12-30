@@ -78,7 +78,8 @@ def mutations(trace):
     # Re-number after inserting/removing events so only the protocol is bad.
     def edit(start, end, replacement):
         changed = rows[:start] + replacement + rows[end:]
-        return [f"{cycle:x} {row.split(' ', 1)[1]}" for cycle, row in enumerate(changed)]
+        return [f"{i - int(' R1 ' in row):x} {row.split(' ', 1)[1]}"
+                for i, row in enumerate(changed)]
 
     write = rows[amo-2:amo]
     yield "lost-amo-write", edit(amo-2, amo, []), "memory sequence"

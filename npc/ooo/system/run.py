@@ -182,7 +182,9 @@ class Suite:
         rejected("wrong-ref", lambda: self.verified("ref", other), "ref identity")
         rejected("wrong-image", lambda: self.verified("shift_fwd", self.inputs["bug3_div"]),
                  "shift_fwd identity")
-        base = self.out / "shift_fwd-0-ooo"
+        # Use the original one-slot trace as both oracle inputs. The old
+        # side must never pass a second-slot event to the reference.
+        base = self.out / "shift_fwd-0-old"
         trace, bus = base.with_suffix(".trace"), base.with_suffix(".bus")
         rows = trace.read_text().splitlines()
         bad = self.out / "different.trace"

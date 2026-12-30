@@ -1,6 +1,6 @@
 // Exercise CPU-side cache handshakes directly, including returns without
 // ready. The separate integration test supplies the actual cache and AXI.
-module cache_tb;
+module cache_tb #(parameter integer PIPE_FETCH = 1);
     localparam [31:0] BOOT = 32'h30000000, BREAK = 32'h00100073;
     reg clk = 0, rst = 1, pc_ready = 0, inst_valid = 0, mem_ready = 0;
     reg rd_valid = 0, wr_valid = 0, allow_request = 0;
@@ -10,9 +10,9 @@ module cache_tb;
     wire pc_valid, rd, wr;
     wire [63:0] wdata;
     wire [7:0] wmask, rmask;
-    ooo_cache_core #(.ROB_DEPTH(2), .PRIVILEGED(0)) dut (
+    ooo_cache_core #(.ROB_DEPTH(2), .PRIVILEGED(0), .PIPE_FETCH(PIPE_FETCH), .WIDTH(1), .PREDICT(0)) dut (
         .I_sys_clk(clk), .I_rst(rst), .I_mtip(1'b0),
-        .I_inst(inst), .I_inst_valid(inst_valid), .I_pc_ready(pc_ready),
+        .I_inst(inst), .I_inst1(32'b0), .I_inst_valid(inst_valid), .I_pc_ready(pc_ready),
         .O_pc(pc), .O_pc_valid(pc_valid), .I_mem_ready(mem_ready),
         .O_mem_addr(addr), .O_mem_rd_en(rd), .O_mem_wen(wr),
         .I_mem_rd_data(rdata), .I_mem_rd_data_valid(rd_valid),
@@ -149,7 +149,7 @@ module cache_tb;
             restart();
             fetch(BOOT, 32'h0040006f);
             request(BOOT + 4);
-            if (!dut.core.imem_flush) $fatal(1, "missing redirect");
+            while (!dut.core.imem_flush) tick(); // bounded by the global timeout
             repeat (delay) begin
                 tick();
                 if (pc_valid) $fatal(1, "refetched before draining old response");

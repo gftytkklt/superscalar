@@ -15,6 +15,12 @@ static void run(char **argv, bool clint) {
     const bool priv = name.rfind("m1_", 0) == 0 || name == "priv_faults" || sv39;
     Vp2_top d;
     d.test_clint = clint;
+    std::ofstream witness;
+    if (name == "ipc") {
+        witness.exceptions(std::ios::badbit | std::ios::failbit);
+        witness.open(std::string(argv[2]) + ".slots");
+        witness << std::hex;
+    }
     for (uint64_t cycle = 0; cycle < 100000; ++cycle) {
         d.clock = 0;
         d.reset = cycle < 10;
@@ -23,6 +29,15 @@ static void run(char **argv, bool clint) {
         if (!d.reset) {
             ram.sample(d, cycle);
             observe(d, cycle, trace, atomic || priv, priv);
+            if (witness.is_open()) {
+                auto slot = [&](const char *tag, uint64_t seq, uint64_t pc) {
+                    witness << cycle << tag << seq << ' ' << pc << '\n';
+                };
+                if (d.issue) slot(" I 0 ", d.issue_seq, d.issue_pc);
+                if (d.issue1) slot(" I 1 ", d.issue_seq1, d.issue_pc1);
+                if (d.retire) slot(" R 0 ", d.retire_seq, d.pc);
+                if (d.retire1) slot(" R 1 ", d.retire_seq1, d.pc1);
+            }
             // The directed faults image also handles a real guest EBREAK.
             const bool exit_pc = name != "priv_faults" || d.pc == 0x30000600;
             if (d.trap && (!priv || (d.cause == 3 && exit_pc))) {
@@ -31,6 +46,7 @@ static void run(char **argv, bool clint) {
                     throw std::runtime_error("trap with pending AXI write");
                 d.clock = 1;
                 d.eval(); // Include the terminal edge and its assertions.
+                if (witness.is_open()) witness.close();
                 trace.close();
                 bus.close();
                 if (name == "cache_probe") {
@@ -48,7 +64,7 @@ static void run(char **argv, bool clint) {
                     for (unsigned i = 0; i < 8; ++i)
                         if (ram.byte(signature + i) != uint8_t(expected >> (8 * i)))
                             throw std::runtime_error("atomic SRAM signature");
-                } else if (!priv && name != "exception" && !ram.signature_ok(name)) {
+                } else if (!priv && name != "exception" && name != "ipc" && !ram.signature_ok(name)) {
                     throw std::runtime_error("missing or incorrect signature");
                 }
                 std::cout << "[PASS] model " << (d.is_ooo ? "ooo" : "old")

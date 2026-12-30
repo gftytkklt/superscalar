@@ -6,7 +6,7 @@ module time_tb;
     wire [63:0] result;
     wire fault;
     ooo_priv dut (
-        .clk(clk), .rst(rst), .mtip(1'b0), .retired(1'b0), .sys_commit(1'b0),
+        .clk(clk), .rst(rst), .mtip(1'b0), .retired(1'b0), .retired1(1'b0), .sys_commit(1'b0),
 `ifdef OOO_EXTERNAL_TIME
         .platform_time(timer),
 `endif

@@ -18,6 +18,11 @@ module p2_top (
     output wire [1:0] io_master_awburst, io_master_arburst,
     output wire [63:0] io_master_wdata,
     output wire retire, trap, load_req, store_req, load_done, store_done,
+    output wire retire1, issue, issue1,
+    output wire [63:0] issue_pc, issue_pc1, issue_seq, issue_seq1, retire_seq, retire_seq1,
+    output wire [63:0] pc1, result1,
+    output wire [31:0] insn1,
+    output wire [4:0] rd1,
     output wire [63:0] pc, cause, result, store_data, load_data,
     output wire [31:0] insn, addr,
     output wire [4:0] rd,
@@ -53,8 +58,8 @@ module p2_top (
     assign store_done = dut.mem_bvalid;
     assign load_data = dut.mem_rdata >> {dut.mem_addr[2:0], 3'b0};
 `ifdef OOO_PLATFORM
-    assign arg0 = dut.cpu_core_e.core.written[10] ? dut.cpu_core_e.core.gpr[10] : 0;
-    assign arg1 = dut.cpu_core_e.core.written[11] ? dut.cpu_core_e.core.gpr[11] : 0;
+    assign arg0 = dut.cpu_core_e.core.arg0;
+    assign arg1 = dut.cpu_core_e.core.arg1;
     assign satp = dut.cpu_core_e.core.with_priv.priv.satp;
     assign mtime = dut.clint_e.mtime;
     assign mtimecmp = dut.clint_e.mtimecmp;
@@ -75,6 +80,27 @@ module p2_top (
     assign is_ooo = 1;
     assign ptw = dut.cpu_core_e.core.walk_request;
     assign retire = dut.cpu_core_e.core.retire_valid;
+    assign retire1 = dut.cpu_core_e.core.retire_valid1;
+    assign pc1 = dut.cpu_core_e.core.retire_pc1;
+    assign insn1 = dut.cpu_core_e.core.retire_insn1;
+    assign rd1 = dut.cpu_core_e.core.retire_rd1;
+    assign result1 = dut.cpu_core_e.core.retire_data1;
+    assign retire_seq = dut.cpu_core_e.core.retire_seq;
+    assign retire_seq1 = dut.cpu_core_e.core.retire_seq1;
+    assign issue = dut.cpu_core_e.core.issue;
+    assign issue1 = dut.cpu_core_e.core.issue1;
+    assign issue_pc = dut.cpu_core_e.core.issue_pc;
+    assign issue_pc1 = dut.cpu_core_e.core.issue_pc1;
+    assign issue_seq = dut.cpu_core_e.core.issue_seq;
+    assign issue_seq1 = dut.cpu_core_e.core.issue_seq1;
+    always @(posedge clock) if (!reset) begin
+        assert (!(trap && (retire || retire1)));
+        if (retire1) begin
+            assert (retire && retire_seq1 > retire_seq);
+            assert (pc1 == pc + 4);
+        end
+        if (issue && issue1) assert (issue_seq != issue_seq1);
+    end
     assign trap = dut.cpu_core_e.core.trap_valid;
     assign pc = trap ? dut.cpu_core_e.core.trap_pc : dut.cpu_core_e.core.retire_pc;
     assign insn = dut.cpu_core_e.core.trap_irq ? 0 : dut.cpu_core_e.core.retire_insn;
@@ -87,6 +113,8 @@ module p2_top (
     assign result = dut.cpu_core_e.core.retire_data;
 `else
     assign is_ooo = 0;
+    assign {retire1, issue, issue1, pc1, result1, insn1, rd1} = 0;
+    assign {issue_pc, issue_pc1, issue_seq, issue_seq1, retire_seq, retire_seq1} = 0;
     assign ptw = 0;
     assign {priv_mode, tval, trap_target, to_s} = 0;
     wire breakpoint_issue = dut.cpu_core_e.IF_ID_valid && !dut.cpu_core_e.IF_ID_bubble &&

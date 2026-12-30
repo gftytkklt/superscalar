@@ -40,11 +40,11 @@ static void run(int argc, char **argv) {
     d.test_clint = 1;
     uint64_t cycle = 0, pc = 0, retired = 0, user = 0, traps = 0, sret = 0;
     uint64_t mt = 0, st = 0, cmp = UINT64_MAX, updates = 0, last = 0;
-    uint64_t expiries = 0, retries = 0;
+    uint64_t expiries = 0, retries = 0, dual = 0;
     bool fw = false, kernel = false, sv39 = false;
     auto progress = [&](const char *type) {
         std::cerr << type << " cycle=" << cycle << " pc=0x" << std::hex << pc << std::dec
-                  << " retired=" << retired << " user=" << user << " traps=" << traps
+                  << " retired=" << retired << " dual=" << dual << " user=" << user << " traps=" << traps
                   << " mt=" << mt << " st=" << st << " sret=" << sret << " updates=" << updates
                   << " mtime=" << d.mtime << " cmp=" << d.mtimecmp << " tx=" << uart.tx.size()
                   << " rx=" << uart.received.size() << '\n';
@@ -63,22 +63,28 @@ static void run(int argc, char **argv) {
                 cmp = d.mtimecmp;
                 if (++updates <= 16) progress("compare");
             }
-            if (d.retire && d.trap) throw std::runtime_error("retire and trap");
-            if (d.retire) {
-                pc = d.pc;
+            if ((d.retire && d.trap) || (d.retire1 && !d.retire))
+                throw std::runtime_error("invalid retirement prefix");
+            dual += d.retire1;
+            for (int slot = 0; slot < d.retire + d.retire1; ++slot) {
+                pc = slot ? d.pc1 : d.pc;
+                const uint32_t insn = slot ? d.insn1 : d.insn;
+                // The PRF observation is the committed state before this edge.
+                const uint64_t a0 = slot && d.rd == 10 ? d.result : d.arg0;
+                const uint64_t a1 = slot && d.rd == 11 ? d.result : d.arg1;
                 ++retired;
                 last = cycle;
                 if (retired == 1 && (pc != 0x30000000 || d.priv_mode != 3))
                     throw std::runtime_error("Flash reset");
                 if (!fw && pc == 0x80000000) {
-                    if (retired != 7 || d.priv_mode != 3 || d.arg0 || d.arg1 != 0x82200000 || d.satp)
+                    if (retired != 7 || d.priv_mode != 3 || a0 || a1 != 0x82200000 || d.satp)
                         throw std::runtime_error("FW_JUMP entry");
                     fw = true;
                     progress("firmware");
                 }
                 if (!kernel && d.priv_mode != 3) {
-                    if (!fw || pc != 0x80200000 || d.priv_mode != 1 || d.arg0 ||
-                        d.arg1 != 0x82200000 || d.satp)
+                    if (!fw || pc != 0x80200000 || d.priv_mode != 1 || a0 ||
+                        a1 != 0x82200000 || d.satp)
                         throw std::runtime_error("Linux entry");
                     kernel = true;
                     progress("kernel");
@@ -88,15 +94,15 @@ static void run(int argc, char **argv) {
                     progress("sv39");
                 }
                 if (d.priv_mode == 0 && ++user == 1) progress("userspace");
-                if (d.insn == 0x10200073) ++sret;
+                if (insn == 0x10200073) ++sret;
                 // Pinned P8 Image. Observe clockevents_program_event returning
                 // to tick_handle_periodic. Repeated -ETIME is not idle time.
-                if (d.priv_mode == 1 && pc == 0xffffffff8003f4e4ULL && d.insn == 0x00050a63) {
-                    if (d.arg0 == uint64_t(-62)) ++retries;
+                if (d.priv_mode == 1 && pc == 0xffffffff8003f4e4ULL && insn == 0x00050a63) {
+                    if (a0 == uint64_t(-62)) ++retries;
                     else retries = 0;
                     if (++expiries <= 16 || (retries && !(retries % 128))) {
                         progress("tick");
-                        std::cerr << "tick_result=" << int64_t(d.arg0) << " retries=" << retries << '\n';
+                        std::cerr << "tick_result=" << int64_t(a0) << " retries=" << retries << '\n';
                     }
                     if (retries >= 1024)
                         throw std::runtime_error("tick watchdog: 1024 consecutive -ETIME");

@@ -11,7 +11,8 @@ endif
 OUT := $(BUILD)/$(DIV)
 export CCACHE_DISABLE := 1
 LEGACY := $(BUILD)/legacy_mdu.v
-RTL := rtl/ooo_core.sv rtl/ooo_execute.sv rtl/ooo_mdu.sv rtl/ooo_div.sv \
+RTL := rtl/ooo_core.sv rtl/ooo_decode.sv rtl/ooo_rename.sv rtl/ooo_iq.sv rtl/ooo_lsq.sv \
+       rtl/ooo_execute.sv rtl/ooo_mdu.sv rtl/ooo_div.sv \
        rtl/ooo_atomic.sv rtl/ooo_ram_map.sv rtl/ooo_priv.sv rtl/ooo_sv39.sv $(LEGACY)
 TESTS := shift_fwd bug3_div lduse_fwd
 IMAGES := $(addprefix $(BUILD)/img/,$(addsuffix .bin,$(TESTS)))
@@ -50,7 +51,7 @@ unit: $(RTL) sim/exec_vectors.py sim/exec_tb.sv
 
 test4 test8: test%: $(RTL) $(IMAGES) sim/tb.cpp sim/reference.h ../verif/tb_signatures.h
 	@mkdir -p $(OUT)
-	verilator $(VFLAGS) -GROB_DEPTH=$* -GPRIVILEGED=0 --cc --exe --build -j $(JOBS) --Mdir $(OUT)/obj$* \
+	verilator $(VFLAGS) -GROB_DEPTH=$* -GPRIVILEGED=0 -GWIDTH=1 -GPREDICT=0 --cc --exe --build -j $(JOBS) --Mdir $(OUT)/obj$* \
 	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -DROB_DEPTH=$*" $(RTL) $(abspath sim/tb.cpp)
 	@log=$(OUT)/test$*.log; rc=0; \
 	  $(OUT)/obj$*/Vooo_core $(BUILD)/img > $$log 2>&1 || rc=$$?; \
@@ -67,6 +68,18 @@ ppa4 ppa8: ppa%: $(RTL) ppa.py
 # Legacy EBREAK redirects to reset mtvec while older data misses may be live.
 # p2_top checks this is the only reason a zero PC can be offered.
 P2 := $(BUILD)/p2
+FETCH ?= pipeline
+ifeq ($(FETCH),serial)
+FETCH_DEFS := -DOOO_SERIAL_FETCH
+else ifneq ($(FETCH),pipeline)
+$(error FETCH must be pipeline or serial)
+endif
+WIDTH ?= 2
+ifeq ($(WIDTH),1)
+FETCH_DEFS += -DOOO_SINGLE
+else ifneq ($(WIDTH),2)
+$(error WIDTH must be 1 or 2)
+endif
 SOC := ../vsrc/ysyx_22040750.v
 CORE := $(filter-out $(LEGACY),$(RTL)) rtl/ooo_cache_core.sv
 P2_IMAGES := $(IMAGES) $(BUILD)/img/cache_data.bin $(BUILD)/img/cache_probe.bin
@@ -145,15 +158,17 @@ $(P2)/old_soc.v: $(SOC) Makefile
 	     {print} END{exit a!=1 || b!=1}' $< > $@
 # The original CLINT resets mtimecmp to zero. Allow the verification shell
 # to disconnect its asserted line only for comparisons to the device-free REF.
-$(P2)/ooo_soc.v: $(P2)/old_soc.v
+$(P2)/adapter.v: $(P2)/old_soc.v
 	awk '/^module ysyx_22040750\(/{a++; print; print "    input wire test_clint,"; next} \
 	     /^[[:space:]]*ysyx_22040750_cpu_core cpu_core_e\(/{n++; sub(/ysyx_22040750_cpu_core/, "ooo_cache_core")} \
 	     /\.I_mtip\(cpu_mtip\)/{b++; sub(/cpu_mtip/, "cpu_mtip \\&\\& test_clint")} \
 	     {print} END{exit a!=1 || b!=1 || n!=1}' $< > $@
 
+$(P2)/ooo_soc.v: $(P2)/adapter.v system/wide_soc.py
+	python3 -B system/wide_soc.py $< $@
 old-model: $(P2)/old_soc.v
 old-model: SOURCES := $(P2)/old_soc.v
-ooo-model: SOURCES := -DP2_OOO $(P2)/ooo_soc.v $(CORE)
+ooo-model: SOURCES := -DP2_OOO $(FETCH_DEFS) $(P2)/ooo_soc.v $(CORE)
 ooo-model: $(P2)/ooo_soc.v
 old-model ooo-model: %-model: system/p2_top.sv system/tb_system.cpp system/axi.h system/observe.h platform/uart.h
 	@mkdir -p $(P2)
@@ -163,12 +178,35 @@ old-model ooo-model: %-model: system/p2_top.sv system/tb_system.cpp system/axi.h
 
 .PHONY: ipc
 ipc: old-model ooo-model
-	python3 -B system/ipc.py --build $(BUILD)
+	python3 -B system/ipc.py --build $(BUILD) --width $(if $(filter serial,$(FETCH)),1,$(WIDTH))
 
-cache-unit: $(RTL) rtl/ooo_cache_core.sv sim/cache_tb.sv
+.PHONY: wide wide-unit wide-flat
+wide-unit: $(RTL) sim/wide_tb.sv
+	@mkdir -p $(OUT)
+	iverilog -g2012 -s wide_tb -o $(OUT)/wide_tb sim/wide_tb.sv $(RTL)
+	vvp $(OUT)/wide_tb
+
+wide-flat: $(RTL) $(IMAGES) sim/tb.cpp sim/reference.h ../verif/tb_signatures.h
+	@mkdir -p $(OUT)
+	verilator $(VFLAGS) -GROB_DEPTH=8 -GPRIVILEGED=0 --cc --exe --build -j $(JOBS) --Mdir $(OUT)/wide \
+	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -DROB_DEPTH=8" $(RTL) $(abspath sim/tb.cpp)
+	$(OUT)/wide/Vooo_core $(BUILD)/img --wide
+
+wide: ooo-model wide-unit wide-flat
+	python3 -B system/wide_cases.py --build $(BUILD)
+
+.PHONY: fetch-unit
+cache-unit: fetch-unit
+fetch-unit: $(RTL) rtl/ooo_cache_core.sv sim/cache_tb.sv sim/fetch_tb.sv
 	@mkdir -p $(P2)
-	iverilog -g2012 -s cache_tb -o $(P2)/cache_tb sim/cache_tb.sv rtl/ooo_cache_core.sv $(RTL)
-	vvp $(P2)/cache_tb
+	@set -e; for tb in cache_tb fetch_tb; do for cfg in 0 1; do \
+	  echo "$$tb PIPE_FETCH=$$cfg"; \
+	  iverilog -g2012 -s $$tb -P$$tb.PIPE_FETCH=$$cfg -o $(P2)/$$tb-$$cfg \
+	    sim/$$tb.sv rtl/ooo_cache_core.sv $(RTL); \
+	  vvp $(P2)/$$tb-$$cfg; \
+	done; done
+	iverilog -g2012 -s wide_fetch_tb -o $(P2)/wide_fetch_tb sim/fetch_tb.sv rtl/ooo_cache_core.sv $(RTL)
+	vvp $(P2)/wide_fetch_tb
 
 axi-unit: system/axi_test.cpp system/axi.h platform/uart.h ../verif/tb_signatures.h
 	@mkdir -p $(P2)
@@ -203,7 +241,7 @@ $(BOARD)/soc.v: $(P2)/ooo_soc.v platform/soc.py
 platform-model: $(BOARD)/soc.v $(CORE) system/p2_top.sv system/axi.h system/observe.h platform/model.cpp platform/uart.h
 	verilator --cc --exe --build -j $(JOBS) --top-module p2_top --assert \
 	  --Mdir $(BOARD)/obj --timescale 1ns/1ns --no-timing -Wno-fatal -Wno-DECLFILENAME \
-	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -I$(abspath system)" -DP2_OOO -DOOO_PLATFORM \
+	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -I$(abspath system)" -DP2_OOO -DOOO_PLATFORM $(FETCH_DEFS) \
 	  $(BOARD)/soc.v $(CORE) system/p2_top.sv $(abspath platform/model.cpp)
 
 # Linux shares the DTB and peripherals, with one timer tick per 500 core cycles.
@@ -224,7 +262,7 @@ $(BOARD)/linux-soc.v: $(P2)/ooo_soc.v platform/soc.py
 linux-model: $(BOARD)/linux-soc.v $(CORE) system/p2_top.sv system/axi.h system/observe.h platform/linux.cpp platform/uart.h
 	verilator --cc --exe --build -j $(JOBS) --top-module p2_top --assert \
 	  -MAKEFLAGS "OPT_FAST=-O3" --Mdir $(BOARD)/linux-obj --timescale 1ns/1ns --no-timing -Wno-fatal -Wno-DECLFILENAME \
-	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -I$(abspath system)" -DP2_OOO -DOOO_PLATFORM \
+	  -CFLAGS "-std=c++17 -I$(abspath ../verif) -I$(abspath system)" -DP2_OOO -DOOO_PLATFORM $(FETCH_DEFS) \
 	  -DOOO_EXTERNAL_TIME $(BOARD)/linux-soc.v $(CORE) system/p2_top.sv $(abspath platform/linux.cpp)
 linux: linux-model linux-unit
 	python3 -B platform/linux_run.py --board $(BOARD) --firmware $(FW_DIR) --p8 $(P8)

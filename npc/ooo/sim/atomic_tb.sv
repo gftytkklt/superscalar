@@ -19,10 +19,12 @@ module atomic_tb;
     wire dmem_error = dmem_ready && transfers + 1 == error_beat;
     // A stalled reader and the subsequent writer must ignore unrelated data.
     wire [63:0] dmem_rdata = dmem_ready && !dmem_write ? OLD : ~OLD;
-    ooo_core #(.ROB_DEPTH(4), .PRIVILEGED(0)) dut (
+    ooo_core #(.ROB_DEPTH(4), .WIDTH(1), .PREDICT(0), .PRIVILEGED(0)) dut (
+        .imem_valid1(1'b0), .imem_data1(32'b0), .imem_ready1(), .imem_next(),
+        .retire_valid1(), .retire_pc1(), .retire_data1(), .retire_insn1(), .retire_rd1(),
         .fence_ready(1'b1), .fence_req(), .dmem_machine(),
         .mtip(1'b0), .trap_irq(), .trap_to_s(), .trap_tval(), .trap_target(), .priv_mode(),
-        .imem_valid(1'b1), .imem_error(1'b0), .imem_data(rom[imem_addr[4:2]]), .*
+        .imem_valid(1'b1), .imem_error(1'b0), .imem_bare(), .imem_data(rom[imem_addr[4:2]]), .*
     );
 
     always @(posedge clk) begin

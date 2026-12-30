@@ -36,12 +36,13 @@ static void edge(Vooo_core &dut) {
 }
 
 static void run(Vooo_core &dut, const std::string &name, const Code &code,
-                int cause = 3, bool signature = false, bool inject = false) {
+                int cause = 3, bool signature = false, bool inject = false, bool wide = false) {
     Registers x{};
     Memory ram;
     Signature sig;
     dut.clk = dut.imem_valid = dut.imem_error = dut.dmem_ready = dut.dmem_error = 0;
-    dut.imem_data = dut.dmem_rdata = 0;
+    dut.imem_valid1 = 0;
+    dut.imem_data1 = dut.imem_data = dut.dmem_rdata = 0;
     dut.rst = 1;
     dut.eval();  // Establish a low clock before the first synchronous reset.
     edge(dut);
@@ -50,6 +51,7 @@ static void run(Vooo_core &dut, const std::string &name, const Code &code,
     check(dut.imem_addr == boot && dut.imem_ready, "reset PC or fetch stalled");
     unsigned retired = 0, fetched = 0, peak = 0, mem = 0, wait = 0;
     unsigned div_done = 0, dep_done = 0, waw_done = 0, div_ret = 0, waw_ret = 0;
+    unsigned pairs = 0;
     bool transferred = false, killed_mdu = false;
     std::tuple<U,U,unsigned,bool> held{};
     Event e = predict(boot, code.at(0), x, ram);
@@ -59,6 +61,9 @@ static void run(Vooo_core &dut, const std::string &name, const Code &code,
         U index = (dut.imem_addr - boot) / 4;
         dut.imem_valid = name != "random" || cycle % 7 != 0;
         dut.imem_data = index < code.size() ? code[index] : 0;
+        dut.imem_valid1 = wide && dut.imem_valid && index + 1 < code.size() &&
+                          index % 8 != 7 && (name != "random" || cycle % 5 != 0);
+        dut.imem_data1 = dut.imem_valid1 ? code[index + 1] : 0;
         unsigned latency = name == "random_nowait" ? 0 :
                            name == "random_stress" ? (mem * 5 + 1) % 8 : 3;
         dut.dmem_ready = wait == latency;
@@ -72,7 +77,7 @@ static void run(Vooo_core &dut, const std::string &name, const Code &code,
             killed_mdu |= dut.kill_mdu;
             if (dut.imem_valid && dut.imem_ready) {
                 check(!(dut.imem_addr & 3), "unaligned fetch");
-                ++fetched;
+                fetched += 1 + (dut.imem_valid1 && dut.imem_ready1);
             }
             if (dut.complete_valid) {
                 if (dut.complete_pc == boot + 8)  div_done = cycle;
@@ -107,12 +112,17 @@ static void run(Vooo_core &dut, const std::string &name, const Code &code,
             }
             if (dut.retire_valid || dut.trap_valid)
                 check(e.mem == transferred, "missing memory handshake");
-            if (dut.retire_valid) {
-                check(e.cause < 0 && dut.retire_pc == e.pc && dut.retire_insn == e.insn,
+            check(!dut.retire_valid1 || (wide && dut.retire_valid), "invalid retirement pair");
+            pairs += dut.retire_valid1;
+            for (int slot = 0; slot < dut.retire_valid + dut.retire_valid1; ++slot) {
+                U pc = slot ? dut.retire_pc1 : dut.retire_pc;
+                uint32_t insn = slot ? dut.retire_insn1 : dut.retire_insn;
+                check(!slot || !e.mem, "second slot memory operation");
+                check(e.cause < 0 && pc == e.pc && insn == e.insn,
                       "retire sequence");
-                check(dut.retire_rd == e.rd, "retire_rd");
+                check((slot ? dut.retire_rd1 : dut.retire_rd) == e.rd, "retire_rd");
                 if (e.rd) {
-                    U actual = dut.retire_data ^ U(inject);
+                    U actual = (slot ? dut.retire_data1 : dut.retire_data) ^ U(inject);
                     if (actual != e.data) {
                         fprintf(stderr, "x%u expected=%016llx actual=%016llx\n", e.rd,
                                 (unsigned long long)e.data, (unsigned long long)actual);
@@ -150,6 +160,10 @@ static void run(Vooo_core &dut, const std::string &name, const Code &code,
                     check(waw_done && waw_done < div_done, "no wrong-path completion");
                 if (name == "flush_mdu")
                     check(killed_mdu, "no in-flight MDU cancellation");
+                if (wide && !signature) {
+                    check(pairs > 0, "missing dual retirement");
+                    printf("  double retirements=%u\n", pairs);
+                }
                 if (signature) {
                     uint8_t sram[32];
                     for (unsigned j = 0; j < sizeof sram; ++j) sram[j] = ram[sig.base + j];
@@ -216,8 +230,18 @@ static Code random_code() {
 
 int main(int argc, char **argv) try {
     bool inject = argc == 3 && std::string(argv[2]) == "--inject";
-    check(argc == 2 || inject, "usage: tb <images> [--inject]");
+    bool wide = argc == 3 && std::string(argv[2]) == "--wide";
+    check(argc == 2 || inject || wide, "usage: tb <images> [--inject|--wide]");
     Vooo_core dut;
+    if (wide) {
+        const Code random = random_code();
+        for (auto name : {"random", "random_nowait", "random_stress"})
+            run(dut, name, random, 3, false, false, true);
+        for (std::string name : {"shift_fwd", "bug3_div", "lduse_fwd"})
+            run(dut, name, image(std::string(argv[1]) + "/" + name + ".bin"), 3, true, false, true);
+        dut.final();
+        return 0;
+    }
     const auto div3 = reg(3, 1, 2, 4, 1);
     const Code init{addi(1, 0, 100), addi(2, 0, 3), div3};
     Code window = init;

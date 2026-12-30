@@ -15,9 +15,11 @@ module priv_irq_tb;
     wire imem_ready, imem_flush, dmem_valid, dmem_write, retire_valid, complete_valid;
     wire trap_valid, trap_irq, trap_to_s;
     wire dmem_ready = stalled == 3;
-    ooo_core #(.ROB_DEPTH(4), .PRIVILEGED(1)) dut (
+    ooo_core #(.ROB_DEPTH(4), .WIDTH(1), .PREDICT(0), .PRIVILEGED(1)) dut (
+        .imem_valid1(1'b0), .imem_data1(32'b0), .imem_ready1(), .imem_next(),
+        .retire_valid1(), .retire_pc1(), .retire_data1(), .retire_insn1(), .retire_rd1(),
         .fence_ready(1'b1), .fence_req(), .dmem_machine(),
-        .imem_valid(1'b1), .imem_error(1'b0), .imem_data(rom[imem_addr[9:2]]),
+        .imem_valid(1'b1), .imem_error(1'b0), .imem_bare(), .imem_data(rom[imem_addr[9:2]]),
         .dmem_rdata(ram_value), .dmem_error(1'b0), .*
     );
 

@@ -2,11 +2,10 @@
 """Check deterministic M/S/U programs against a fresh single-hart NEMU REF."""
 from collections import Counter
 from pathlib import Path
-import re
 import sys
 
 from atomic_oracle import memory
-from oracle import EBREAK, FLASH, Ref, require
+from oracle import EBREAK, FLASH, Ref, ordered_rows, require
 
 
 M, S, U = 3, 1, 0
@@ -28,31 +27,23 @@ PATHS = {
 
 def events(path, exit_pc=None, *, ptw=False):
     pending = []
-    last = -1
     ended = False
-    with path.open(encoding="ascii") as stream:
-        for n, line in enumerate(stream, 1):
-            loc = f"{path}:{n}"
-            fields = line.split()
-            require(not ended and len(fields) in (9, 12), f"{loc} malformed/trailing event")
-            kind = fields.pop(1)
-            require(all(re.fullmatch(r"[0-9a-fA-F]{1,16}", s) for s in fields), f"{loc} hex")
-            cycle, pc, insn, rd, data, addr, mask, cause, *priv = (int(s, 16) for s in fields)
-            require(last < cycle, f"{loc} cycle order")
-            last = cycle
-            if kind in ("L", "l", "S", "s") or (ptw and kind in ("P", "p", "W", "w")):
-                require(not (priv or pc or insn or rd or cause), f"{loc} memory metadata")
-                if kind in ("l", "s", "p", "w"):
-                    require(not (addr or mask), f"{loc} response metadata")
-                if kind in ("L", "s", "P", "w"):
-                    require(not data, f"{loc} unexpected data")
-                pending.append((kind, addr, mask, data))
-                continue
-            require(kind in ("R", "T") and len(priv) == 3 and not (addr or mask),
-                    f"{loc} architectural event")
-            ended = kind == "T" and insn == EBREAK and (exit_pc is None or pc == exit_pc)
-            yield kind, pc, insn, rd, data, cause, *priv, pending
-            pending = []
+    for loc, kind, fields in ordered_rows(path, priv=True):
+        require(not ended, f"{loc} trailing event")
+        pc, insn, rd, data, addr, mask, cause, *priv = fields
+        if kind in ("L", "l", "S", "s") or (ptw and kind in ("P", "p", "W", "w")):
+            require(not (priv or pc or insn or rd or cause), f"{loc} memory metadata")
+            if kind in ("l", "s", "p", "w"):
+                require(not (addr or mask), f"{loc} response metadata")
+            if kind in ("L", "s", "P", "w"):
+                require(not data, f"{loc} unexpected data")
+            pending.append((kind, addr, mask, data))
+            continue
+        require(kind in ("R", "T") and len(priv) == 3 and not (addr or mask),
+                f"{loc} architectural event")
+        ended = kind == "T" and insn == EBREAK and (exit_pc is None or pc == exit_pc)
+        yield kind, pc, insn, rd, data, cause, *priv, pending
+        pending = []
     require(ended, f"{path} missing terminal EBREAK")
 
 

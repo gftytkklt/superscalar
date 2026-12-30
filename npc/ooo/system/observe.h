@@ -14,7 +14,7 @@ extern "C" void set_wb_inst_ptr(const svOpenArrayHandle) {}
 extern "C" void sim_end() {} // Observe the terminal WB event directly.
 
 static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace, bool responses, bool priv) {
-    if ((d.load_req && d.store_req) || (d.retire && d.trap))
+    if ((d.load_req && d.store_req) || (d.retire && d.trap) || (d.retire1 && !d.retire))
         throw std::runtime_error("conflicting events");
     trace << std::hex;
     if (d.load_req || d.store_req) {
@@ -36,12 +36,14 @@ static void observe(const Vp2_top &d, uint64_t cycle, std::ostream &trace, bool 
         trace << cycle << (d.ptw ? " p " : " l ") << "0 0 0 " << d.load_data << " 0 0 0\n";
     if (responses && d.store_done)
         trace << cycle << (d.ptw ? " w " : " s ") << "0 0 0 0 0 0 0\n";
-    if (d.retire) {
-        trace << cycle << " R " << d.pc << ' ' << d.insn << ' ' << unsigned(d.rd)
-              << ' ' << (d.rd ? d.result : 0) << " 0 0 0";
+    auto retire = [&](const char *slot, uint64_t pc, uint32_t insn, unsigned rd, uint64_t data) {
+        trace << cycle << slot << pc << ' ' << insn << ' ' << rd
+              << ' ' << (rd ? data : 0) << " 0 0 0";
         if (priv) trace << ' ' << unsigned(d.priv_mode) << " 0 0";
         trace << '\n';
-    }
+    };
+    if (d.retire) retire(" R ", d.pc, d.insn, d.rd, d.result);
+    if (d.retire1) retire(" R1 ", d.pc1, d.insn1, d.rd1, d.result1);
     if (d.trap) {
         trace << cycle << " T " << d.pc << ' ' << d.insn << " 0 "
               << (priv ? d.tval : 0) << " 0 0 " << d.cause;

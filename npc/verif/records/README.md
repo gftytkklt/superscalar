@@ -1,6 +1,6 @@
 # npc/verif/records —— 归档区（历史调试过程与经验记录）
 
-> **2026-12-29 新核 OOO-P4** · [单核双宽评审与单宽 IPC 基线](process/ooo-p4/README.md) · [命令和测量证据](process/ooo-p4/evidence/README.md)。
+> **2026-12-30 新核 OOO-P4** · [双发射、双退休与系统回归](process/ooo-p4/wide/README.md) · [IPC 和 PPA 复现](process/ooo-p4/wide/README.md#reproduce) · [单宽取指桥](process/ooo-p4/fetch/README.md) · [实现评审](process/ooo-p4/README.md) · [原版基线](process/ooo-p4/evidence/README.md)。
 
 > **2026-12-24 新核 OOO-P3** · [单核 A 的程序执行、异常与访存检查](process/ooo-p3/README.md) · [单核 A 证据](process/ooo-p3/evidence/README.md) · [M/S/U 程序、陷入和中断](process/ooo-p3/priv/README.md) · [特权验证证据](process/ooo-p3/priv/evidence/README.md) · [Sv39 地址翻译](process/ooo-p3/sv39/README.md) · [翻译证据](process/ooo-p3/sv39/evidence/README.md) · [平台与 OpenSBI](process/ooo-p3/platform/README.md) · [平台证据](process/ooo-p3/platform/evidence/README.md) · [Linux 验证与时基](process/ooo-p3/linux/README.md) · [Linux 证据](process/ooo-p3/linux/evidence/README.md)。
 

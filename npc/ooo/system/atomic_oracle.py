@@ -2,40 +2,31 @@
 """Check one single-hart RV64IMA program against a fresh P2 NEMU REF."""
 from collections import Counter
 from pathlib import Path
-import re
 import sys
 
-from oracle import EBREAK, FLASH, RAM, Ref, access, require
+from oracle import EBREAK, FLASH, RAM, Ref, access, ordered_rows, require
 
 
 def events(path):
     # Only the ROB head can issue data requests. Cache accepts (L/S),
     # completions (l/s) and retirement are separate, strictly ordered edges.
     pending = []
-    last = -1
     ended = False
-    with path.open(encoding="ascii") as stream:
-        for n, line in enumerate(stream, 1):
-            loc = f"{path}:{n}"
-            fields = line.split()
-            require(not ended and len(fields) == 9, f"{loc} malformed/trailing event")
-            kind = fields.pop(1)
-            require(all(re.fullmatch(r"[0-9a-fA-F]{1,16}", s) for s in fields), f"{loc} hex")
-            cycle, pc, insn, rd, data, addr, mask, cause = (int(s, 16) for s in fields)
-            require(last < cycle, f"{loc} cycle order")
-            last = cycle
-            if kind in ("L", "S", "l", "s"):
-                require(not (pc or insn or rd or cause), f"{loc} memory metadata")
-                if kind in ("l", "s"):
-                    require(not (addr or mask), f"{loc} response metadata")
-                if kind in ("L", "s"):
-                    require(data == 0, f"{loc} unexpected data")
-                pending.append((kind, addr, mask, data))
-                continue
-            require(kind in ("R", "T") and not (addr or mask), f"{loc} architectural event")
-            ended = kind == "T"
-            yield kind, pc, insn, rd, data, cause, pending
-            pending = []
+    for loc, kind, fields in ordered_rows(path):
+        require(not ended, f"{loc} trailing event")
+        pc, insn, rd, data, addr, mask, cause = fields
+        if kind in ("L", "S", "l", "s"):
+            require(not (pc or insn or rd or cause), f"{loc} memory metadata")
+            if kind in ("l", "s"):
+                require(not (addr or mask), f"{loc} response metadata")
+            if kind in ("L", "s"):
+                require(data == 0, f"{loc} unexpected data")
+            pending.append((kind, addr, mask, data))
+            continue
+        require(kind in ("R", "T") and not (addr or mask), f"{loc} architectural event")
+        ended = kind == "T"
+        yield kind, pc, insn, rd, data, cause, pending
+        pending = []
     require(ended, f"{path} missing terminal trap")
 
 
